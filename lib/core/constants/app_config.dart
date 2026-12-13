@@ -11,8 +11,8 @@ class AppConfig {
   static late final String supabaseUrl;
   static late final String supabaseAnonKey;
   static late final String environment;
-  static const String appVersion = '1.0.1';
-  static const int buildNumber = 2;
+  static const String appVersion = '1.0.2';
+  static const int buildNumber = 3;
 
   static bool _isInitialized = false;
   static bool get isInitialized => _isInitialized;
@@ -44,6 +44,7 @@ class AppConfig {
   }
 
   static bool get isSupabaseConfigured {
+    if (!_isInitialized) return false;
     return supabaseUrl.isNotEmpty &&
         supabaseAnonKey.isNotEmpty &&
         !supabaseUrl.contains('placeholder') &&

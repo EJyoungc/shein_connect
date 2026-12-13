@@ -124,10 +124,27 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
     SessionService sessionService,
     SessionOrderModel order,
   ) {
+    if (!order.canModifyProof) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            order.paymentStatus == PaymentStatus.paid
+                ? 'Payment is already confirmed and cannot be changed.'
+                : 'Proof of payment cannot be changed for this locked batch.',
+          ),
+          backgroundColor: Colors.orange.shade800,
+        ),
+      );
+      return;
+    }
+
     Uint8List? selectedImageBytes;
     String? selectedExtension;
     bool isUploading = false;
-    final urlCtrl = TextEditingController(text: order.proofOfPaymentUrl ?? '');
+    final isRejected = order.paymentStatus == PaymentStatus.rejected;
+    final urlCtrl = TextEditingController(
+      text: isRejected ? '' : (order.proofOfPaymentUrl ?? ''),
+    );
 
     showModalBottomSheet(
       context: context,
@@ -474,7 +491,8 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                                     ),
                                   );
                                 }
-                              } else if (urlCtrl.text.trim().isNotEmpty) {
+                              } else if (urlCtrl.text.trim().isNotEmpty &&
+                                  urlCtrl.text.trim() != (order.proofOfPaymentUrl?.trim() ?? '')) {
                                 final res = await sessionService.submitPaymentProof(
                                   orderId: order.id,
                                   proofUrl: urlCtrl.text.trim(),
@@ -492,8 +510,12 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                               } else {
                                 setModalState(() => isUploading = false);
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Please choose a receipt photo or enter a link first.'),
+                                  SnackBar(
+                                    content: Text(
+                                      isRejected
+                                          ? 'Please upload a new receipt photo or enter a new receipt link.'
+                                          : 'Please choose a new receipt photo or enter a receipt link first.',
+                                    ),
                                   ),
                                 );
                               }
@@ -509,9 +531,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                                   ? (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty
                                       ? 'Upload & Replace Receipt'
                                       : 'Upload & Verify Receipt')
-                                  : (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty
-                                      ? 'Keep Existing Receipt'
-                                      : 'Save Proof of Payment'),
+                                  : 'Submit Receipt Link',
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                             ),
                     ),
@@ -777,9 +797,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                           onPressed: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
-                                builder: (_) => Scaffold(
-                                  body: BrowserScreen(initialUrl: item.productUrl),
-                                ),
+                                builder: (_) => BrowserScreen(initialUrl: item.productUrl),
                               ),
                             );
                           },
@@ -788,12 +806,42 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                     ),
                   );
                 }),
+                if (order.paymentStatus == PaymentStatus.rejected &&
+                    order.rejectionReason != null &&
+                    order.rejectionReason!.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.error_outline, size: 16, color: Colors.red.shade700),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Rejection reason: ${order.rejectionReason!}',
+                            style: TextStyle(fontSize: 12, color: Colors.red.shade900),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const Divider(height: 20),
                 // Bottom actions for this order
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    // Remove Order only if session is not locked
+                    // Remove Order only if session is OPEN and order is PENDING_PAYMENT or REJECTED
                     if (order.canRemove)
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
@@ -821,10 +869,14 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                             Icon(Icons.lock_outline, size: 14, color: Colors.grey.shade600),
                             const SizedBox(width: 4),
                             Text(
-                              'Batch ${order.sessionStatus?.displayName ?? "Locked"} (Locked)',
+                              order.paymentStatus == PaymentStatus.paid
+                                  ? 'Confirmed Paid'
+                                  : (order.paymentStatus == PaymentStatus.verifying
+                                      ? 'Verifying Receipt'
+                                      : 'Batch ${order.sessionStatus?.displayName ?? "Locked"}'),
                               style: TextStyle(
                                 fontSize: 11,
-                                color: Colors.grey.shade600,
+                                color: Colors.grey.shade700,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -832,31 +884,34 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
                         ),
                       ),
 
-                    // Proof of Payment action (Upload / Change Modal)
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty)
-                            ? Colors.teal
-                            : AppTheme.primaryBlack,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        minimumSize: Size.zero,
-                        visualDensity: VisualDensity.compact,
+                    // Proof of Payment action (only when payment is not already PAID and session permits)
+                    if (order.canModifyProof)
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty)
+                              ? Colors.teal
+                              : AppTheme.primaryBlack,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          minimumSize: Size.zero,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: Icon(
+                          (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty)
+                              ? Icons.published_with_changes
+                              : Icons.upload_file,
+                          size: 16,
+                        ),
+                        label: Text(
+                          order.paymentStatus == PaymentStatus.rejected
+                              ? 'Re-upload Proof'
+                              : ((order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty)
+                                  ? 'Change Proof'
+                                  : 'Upload Proof'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () => _showProofOfPaymentModal(context, sessionService, order),
                       ),
-                      icon: Icon(
-                        (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty)
-                            ? Icons.published_with_changes
-                            : Icons.upload_file,
-                        size: 16,
-                      ),
-                      label: Text(
-                        (order.proofOfPaymentUrl != null && order.proofOfPaymentUrl!.isNotEmpty)
-                            ? 'Change Proof'
-                            : 'Upload Proof',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      onPressed: () => _showProofOfPaymentModal(context, sessionService, order),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -906,7 +961,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
               label: const Text('Browse Shein & Start Order'),
               onPressed: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const Scaffold(body: BrowserScreen())),
+                  MaterialPageRoute(builder: (_) => const BrowserScreen()),
                 );
               },
             ),

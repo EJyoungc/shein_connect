@@ -1,26 +1,59 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../models/procurement_session_model.dart';
 import '../../services/auth_service.dart';
 import '../../services/cart_service.dart';
 import '../../services/session_service.dart';
 import '../../utils/app_theme.dart';
 import '../admin/admin_dashboard_screen.dart';
+import '../auth/login_screen.dart';
 import '../orders/my_orders_screen.dart';
 import '../orders/payment_details_modal.dart';
+import 'guest_showcase_dashboard.dart';
 
 /// Customer Dashboard – provides an elegant, modern overview of:
 /// • Active Procurement Session status & exchange rate
+/// • Session payment counts & earnings / user totals
 /// • Local shopping cart metrics and totals
 /// • Quick shortcuts to browse Shein and manage cart
-class DashboardScreen extends StatelessWidget {
+class DashboardScreen extends StatefulWidget {
   final VoidCallback? onBrowseShein;
   final VoidCallback? onViewCart;
+  final VoidCallback? onOpenAdminHub;
 
   const DashboardScreen({
     super.key,
     this.onBrowseShein,
     this.onViewCart,
+    this.onOpenAdminHub,
   });
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  final NumberFormat _currencyFormat = NumberFormat('#,##0.00', 'en_US');
+  String? _selectedSessionId;
+
+  Color _sessionStatusColor(SessionStatus? status) {
+    switch (status) {
+      case SessionStatus.open:
+        return AppTheme.successGreen;
+      case SessionStatus.locked:
+        return Colors.orange;
+      case SessionStatus.purchased:
+        return Colors.lightBlueAccent;
+      case SessionStatus.inTransit:
+        return Colors.purpleAccent;
+      case SessionStatus.readyForPickup:
+        return Colors.tealAccent;
+      case SessionStatus.closed:
+      case null:
+        return Colors.white70;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,29 +93,58 @@ class DashboardScreen extends StatelessWidget {
           ],
         ),
         actions: [
-          Consumer<SessionService>(
-            builder: (context, sessionSrv, _) {
-              final count = sessionSrv.userOrders.length;
-              return IconButton(
-                icon: Badge(
-                  isLabelVisible: count > 0,
-                  label: Text('$count'),
-                  backgroundColor: AppTheme.sheinCoral,
-                  child: const Icon(Icons.receipt_long_outlined, color: AppTheme.primaryBlack),
-                ),
-                tooltip: 'My Orders',
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+          Consumer<AuthService>(
+            builder: (context, authSrv, _) {
+              if (!authSrv.isAuthenticated) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppTheme.sheinCoral,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    icon: const Icon(Icons.login, size: 18),
+                    label: const Text('Sign In', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const LoginScreen()),
+                      );
+                    },
+                  ),
+                );
+              }
+
+              return Consumer<SessionService>(
+                builder: (context, sessionSrv, _) {
+                  final count = sessionSrv.userOrders.length;
+                  return IconButton(
+                    icon: Badge(
+                      isLabelVisible: count > 0,
+                      label: Text('$count'),
+                      backgroundColor: AppTheme.sheinCoral,
+                      child: const Icon(Icons.receipt_long_outlined, color: AppTheme.primaryBlack),
+                    ),
+                    tooltip: 'My Orders',
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+                      );
+                    },
                   );
                 },
               );
             },
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
         ],
       ),
-      body: SingleChildScrollView(
+      body: Consumer<AuthService>(
+        builder: (context, authSrv, _) {
+          if (!authSrv.isAuthenticated) {
+            return GuestShowcaseDashboard(onBrowseShein: widget.onBrowseShein);
+          }
+
+          return SingleChildScrollView(
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: Column(
@@ -116,9 +178,13 @@ class DashboardScreen extends StatelessWidget {
                         ),
                         child: const Text('Admin Hub →', style: TextStyle(fontWeight: FontWeight.bold)),
                         onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
-                          );
+                          if (widget.onOpenAdminHub != null) {
+                            widget.onOpenAdminHub!();
+                          } else {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                            );
+                          }
                         },
                       ),
                     ],
@@ -146,10 +212,22 @@ class DashboardScreen extends StatelessWidget {
             const SizedBox(height: 18),
 
             // Active Procurement Session Hero Card
-            Consumer<SessionService>(
-              builder: (context, sessionSrv, _) {
-                final active = sessionSrv.activeSession;
-                final totalSessions = sessionSrv.sessions.length;
+            Consumer2<SessionService, AuthService>(
+              builder: (context, sessionSrv, authSrv, _) {
+                final sessions = sessionSrv.sessions;
+                final active = sessions.isNotEmpty
+                    ? sessions.firstWhere(
+                        (s) => s.id == _selectedSessionId,
+                        orElse: () => sessionSrv.activeSession ?? sessions.first,
+                      )
+                    : sessionSrv.activeSession;
+                final totalSessions = sessions.length;
+                final isAdmin = authSrv.isAdmin;
+
+                final adminStats = active != null ? sessionSrv.getSessionStats(active.id) : null;
+                final userStats = active != null ? sessionSrv.getUserSessionStats(active.id) : null;
+
+                final statusColor = _sessionStatusColor(active?.status);
 
                 return Container(
                   width: double.infinity,
@@ -178,10 +256,10 @@ class DashboardScreen extends StatelessWidget {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                             decoration: BoxDecoration(
-                              color: active != null ? AppTheme.successGreen.withValues(alpha: 0.2) : Colors.white12,
+                              color: active != null ? statusColor.withValues(alpha: 0.18) : Colors.white12,
                               borderRadius: BorderRadius.circular(20),
                               border: Border.all(
-                                color: active != null ? AppTheme.successGreen : Colors.white30,
+                                color: active != null ? statusColor : Colors.white30,
                                 width: 1,
                               ),
                             ),
@@ -191,25 +269,52 @@ class DashboardScreen extends StatelessWidget {
                                 Icon(
                                   Icons.circle,
                                   size: 8,
-                                  color: active != null ? AppTheme.successGreen : Colors.white60,
+                                  color: active != null ? statusColor : Colors.white60,
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
-                                  active != null ? active.status.name.toUpperCase() : 'NO ACTIVE SESSION',
+                                  active != null ? active.status.displayName.toUpperCase() : 'NO ACTIVE SESSION',
                                   style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w700,
-                                    color: active != null ? AppTheme.successGreen : Colors.white70,
-                                    letterSpacing: 0.8,
+                                    color: active != null ? statusColor : Colors.white70,
+                                    letterSpacing: 0.6,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          Text(
-                            '$totalSessions Sessions Available',
-                            style: const TextStyle(fontSize: 11, color: Colors.white60),
-                          ),
+                          if (sessions.length > 1)
+                            DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: active?.id,
+                                dropdownColor: const Color(0xFF2C2C36),
+                                icon: const Icon(Icons.keyboard_arrow_down, color: Colors.white70, size: 18),
+                                style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600),
+                                items: sessions
+                                    .map(
+                                      (s) => DropdownMenuItem(
+                                        value: s.id,
+                                        child: Text(s.sessionCode),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setState(() => _selectedSessionId = val);
+                                    final chosen = sessions.where((s) => s.id == val).firstOrNull;
+                                    if (chosen != null && chosen.status == SessionStatus.open) {
+                                      sessionSrv.setActiveSession(chosen);
+                                    }
+                                  }
+                                },
+                              ),
+                            )
+                          else
+                            Text(
+                              '$totalSessions Sessions Available',
+                              style: const TextStyle(fontSize: 11, color: Colors.white60),
+                            ),
                         ],
                       ),
                       const SizedBox(height: 16),
@@ -232,6 +337,67 @@ class DashboardScreen extends StatelessWidget {
                           fontSize: 13,
                         ),
                       ),
+                      if (active != null) ...[
+                        const SizedBox(height: 14),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.white12),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      isAdmin ? 'Paid in Session' : 'Your Paid Orders',
+                                      style: const TextStyle(fontSize: 10, color: Colors.white60),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      isAdmin
+                                          ? '${adminStats!.paidCount} / ${adminStats.totalCount} paid'
+                                          : '${userStats!.paidCount} / ${userStats.totalCount} paid',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(width: 1, height: 28, color: Colors.white12),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Text(
+                                      isAdmin ? 'Earned on Session' : 'Total Paid (MWK)',
+                                      style: const TextStyle(fontSize: 10, color: Colors.white60),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      isAdmin
+                                          ? 'MWK ${_currencyFormat.format(adminStats!.totalEarnedMwk)}'
+                                          : 'MWK ${_currencyFormat.format(userStats!.totalPaidMwk)}',
+                                      style: const TextStyle(
+                                        color: AppTheme.successGreen,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 );
@@ -291,7 +457,7 @@ class DashboardScreen extends StatelessWidget {
                       'Browse Shein',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                     ),
-                    onPressed: onBrowseShein,
+                    onPressed: widget.onBrowseShein,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -308,7 +474,7 @@ class DashboardScreen extends StatelessWidget {
                       'View Cart',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                     ),
-                    onPressed: onViewCart,
+                    onPressed: widget.onViewCart,
                   ),
                 ),
               ],
@@ -418,15 +584,18 @@ class DashboardScreen extends StatelessWidget {
             const SizedBox(height: 30),
           ],
         ),
+      );
+        },
       ),
     );
   }
 
   Widget _buildCartMetricCard(BuildContext context) {
-    return Consumer<CartService>(
-      builder: (context, cart, _) {
+    return Consumer2<CartService, SessionService>(
+      builder: (context, cart, sessionSrv, _) {
         final itemCount = cart.itemCount;
-        final totalLocal = cart.totalPriceLocal;
+        final rate = sessionSrv.activeSession?.exchangeRate ?? CartService.usdToMwkRate;
+        final totalLocal = cart.getSubtotalMwk(rate);
         final totalUsd = cart.subtotalUsd;
 
         return Container(

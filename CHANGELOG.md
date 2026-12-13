@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.0.2] - 2026-12-13
+- Release version 1.0.2+3.
+
+## 2026-12-07
+- **Visitor Showcase Dashboard & Login-Gated Cart**:
+  - Updated `SplashScreen` so unauthenticated users enter the app directly without a forced login wall and can freely browse the in-app SheIn store.
+  - Added `20261208_public_platform_stats.sql` with privacy-safe `get_public_platform_stats()` RPC and public read access on `procurement_sessions`.
+  - Created animated `GuestShowcaseDashboard` (`lib/screens/dashboard/guest_showcase_dashboard.dart`) with animated counters for total sessions, registered users, and orders processed, plus staggered benefit cards and registration CTAs.
+  - Gated adding items to the cart (`ProductCaptureModal` and `CartScreen`) behind sign-in/registration with seamless return-to-capture after signing in (`LoginScreen(popOnSuccess: true)`).
+  - Updated `ProfileScreen` with a dedicated Visitor Mode sign-in/register card.
+- **App Logo Unified with Splash Screen Icon**:
+  - Created shared `AppLogo` widget (`lib/widgets/app_logo.dart`) matching the splash screen icon (rounded white square badge with coral glow, dark shopping bag outline, and coral accent dot) and applied it across `SplashScreen`, `LoginScreen`, and `AboutScreen`.
+  - Added `flutter_launcher_icons` configuration in `pubspec.yaml`, pure-Dart icon generator `tool/generate_splash_icon.dart`, updated `web/manifest.json` branding/colors, and wired launcher icon generation into `.github/workflows/build_release.yml`.
+- **Share Sheet Link Capture (Shein App Integration)**:
+  - Added Android `ACTION_SEND` (`text/plain`) intent-filter in `AndroidManifest.xml` ("Capture in SheIn Connect") and native handling in `MainActivity.kt`.
+  - Created `ShareIntentService` (`lib/services/share_intent_service.dart`) to receive links shared from the official Shein app, extract URLs, switch to the Shein Browser tab, and auto-capture product details into `ProductCaptureModal`.
+- **Non-Blocking Floating Action Button in In-App Browser**:
+  - Replaced the full-width bottom capture bar in `BrowserScreen` with a compact `FloatingActionButton.extended` and corner-repositioning button (`Icons.open_with`) so page elements remain accessible.
+- **Phone Notifications & Verification Feedback**:
+  - Added `NotificationService` (`lib/services/notification_service.dart`) wired to native Android (`NotificationManager`) and iOS (`UNUserNotificationCenter`) channels plus foreground banners.
+  - Fixed email/account verification callback handling in `AuthService` to show `"Verification Successful!"` notifications and automatically navigate to `MainNavigationScreen`.
+  - Added Supabase Realtime subscriptions in `SessionService` (`supabase/migrations/20261207_user_management_and_realtime.sql`) to send phone notifications when new procurement sessions open, existing sessions update, or payment verifications complete.
+- **Profile Credentials Management**:
+  - Added **Change Email Address** and **Change Password** flows in `ProfileScreen` and `AuthService`.
+- **Admin User Management & Session Earnings Dashboard**:
+  - Added `is_active` support and admin RPCs (`admin_set_user_active`, `admin_reset_user`) in `20261207_user_management_and_realtime.sql` to deactivate/reactivate user accounts, revoke sessions, and reset user accounts/passwords from `AdminDashboardScreen`.
+  - Added per-session paid order counts and total MWK earnings to `AdminDashboardScreen` (Overview & Session cards) and `DashboardScreen`.
+- **Separated Admin & Customer Browser Agents**:
+  - Separated WebView User-Agents for Admin (Desktop Chrome procurement session with direct "Shein Login" shortcut) vs Customer (Mobile Safari capture DOM) and added cookie isolation when switching roles.
+
 ## [1.0.1] - 2026-09-23
 - Release version 1.0.1+2.
 

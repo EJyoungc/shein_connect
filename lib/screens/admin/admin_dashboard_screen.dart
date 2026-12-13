@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -20,6 +21,12 @@ class AdminDashboardScreen extends StatefulWidget {
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final NumberFormat _currencyFormat = NumberFormat('#,##0.00', 'en_US');
+  String? _selectedOverviewSessionId;
+  String _userSearchQuery = '';
+  String _userStatusFilter = 'all'; // all | active | deactivated
+  String _orderSearchQuery = '';
+  String _orderStatusFilter = 'all'; // all | verifying | pending | paid | rejected
+  String _orderSessionFilter = 'all';
 
   @override
   void initState() {
@@ -141,7 +148,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
           ],
         ),
       ),
-      body: sessionService.isAdminLoading
+      body: (sessionService.isAdminLoading &&
+              sessionService.allOrders.isEmpty &&
+              sessionService.sessions.isEmpty)
           ? const Center(child: CircularProgressIndicator(color: AppTheme.sheinCoral))
           : TabBarView(
               controller: _tabController,
@@ -160,12 +169,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
               label: const Text('Add Account', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               onPressed: () => _showAddEditPaymentDetailModal(context, sessionService),
             )
-          : FloatingActionButton.extended(
-              backgroundColor: AppTheme.primaryBlack,
-              icon: const Icon(Icons.add, color: Colors.white),
-              label: const Text('New Session', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              onPressed: () => _showCreateSessionModal(context, sessionService),
-            ),
+          : (_tabController.index == 0 || _tabController.index == 1)
+              ? FloatingActionButton.extended(
+                  backgroundColor: AppTheme.primaryBlack,
+                  icon: const Icon(Icons.add, color: Colors.white),
+                  label: const Text('New Session', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  onPressed: () => _showCreateSessionModal(context, sessionService),
+                )
+              : null,
     );
   }
 
@@ -245,8 +256,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                 const SizedBox(width: 12),
                 Expanded(
                   child: _buildMetricCard(
-                    title: 'Active Batch Sessions',
-                    value: '${sessionService.sessions.length}',
+                    title: 'Open Batch Sessions',
+                    value: '${sessionService.openSessionsCount} / ${sessionService.sessions.length}',
                     icon: Icons.event_repeat,
                     color: Colors.deepPurple,
                   ),
@@ -254,6 +265,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
               ],
             ),
             const SizedBox(height: 20),
+
+            // Per-Session Paid Count & Revenue Breakdown
+            if (sessionService.sessions.isNotEmpty) ...[
+              _buildSessionEarningsOverviewCard(sessionService),
+              const SizedBox(height: 20),
+            ],
 
             // Active Batch Hero Card
             const Text(
@@ -319,7 +336,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                     label: const Text('Open Shein Browser', style: TextStyle(color: AppTheme.primaryBlack)),
                     onPressed: () {
                       Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const Scaffold(body: BrowserScreen())),
+                        MaterialPageRoute(builder: (_) => const BrowserScreen()),
                       );
                     },
                   ),
@@ -399,6 +416,33 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
   // ===========================================================================
   Widget _buildOrdersTab(SessionService sessionService) {
     final orders = sessionService.allOrders;
+    final sessions = sessionService.sessions;
+
+    final validSessionFilter =
+        _orderSessionFilter == 'all' || sessions.any((s) => s.id == _orderSessionFilter)
+            ? _orderSessionFilter
+            : 'all';
+
+    final filteredOrders = orders.where((order) {
+      if (validSessionFilter != 'all' && order.sessionId != validSessionFilter) {
+        return false;
+      }
+      if (_orderStatusFilter == 'verifying' && order.paymentStatus != PaymentStatus.verifying) return false;
+      if (_orderStatusFilter == 'pending' && order.paymentStatus != PaymentStatus.pendingPayment) return false;
+      if (_orderStatusFilter == 'paid' && order.paymentStatus != PaymentStatus.paid) return false;
+      if (_orderStatusFilter == 'rejected' && order.paymentStatus != PaymentStatus.rejected) return false;
+
+      if (_orderSearchQuery.trim().isNotEmpty) {
+        final q = _orderSearchQuery.trim().toLowerCase();
+        final name = (order.customerName ?? '').toLowerCase();
+        final email = (order.customerEmail ?? '').toLowerCase();
+        final phone = (order.customerPhone ?? '').toLowerCase();
+        final code = (order.sessionCode ?? '').toLowerCase();
+        final matchesItem = order.items.any((i) => i.productName.toLowerCase().contains(q));
+        return name.contains(q) || email.contains(q) || phone.contains(q) || code.contains(q) || matchesItem;
+      }
+      return true;
+    }).toList();
 
     return RefreshIndicator(
       onRefresh: _refreshAllData,
@@ -425,83 +469,650 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                 ),
               ),
             )
-          : ListView.builder(
+          : ListView(
               padding: const EdgeInsets.all(16.0),
-              itemCount: orders.length + 1,
-              itemBuilder: (context, index) {
-                if (index == orders.length) return const SizedBox(height: 70);
-                final order = orders[index];
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 12.0),
-                  child: _buildOrderCard(context, sessionService, order),
-                );
-              },
+              children: [
+                TextField(
+                  decoration: InputDecoration(
+                    hintText: 'Search orders by customer, phone, email, batch, or item...',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: Colors.grey.shade300),
+                    ),
+                  ),
+                  onChanged: (val) => setState(() => _orderSearchQuery = val),
+                ),
+                const SizedBox(height: 10),
+                if (sessions.isNotEmpty) ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: validSessionFilter,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: 'Filter by Batch Session',
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      filled: true,
+                      fillColor: Colors.white,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    items: [
+                      const DropdownMenuItem(value: 'all', child: Text('All Procurement Sessions')),
+                      ...sessions.map(
+                        (s) => DropdownMenuItem(
+                          value: s.id,
+                          child: Text('${s.sessionCode} (${s.status.displayName})', overflow: TextOverflow.ellipsis),
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _orderSessionFilter = val);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: Text('All (${orders.length})'),
+                      selected: _orderStatusFilter == 'all',
+                      onSelected: (_) => setState(() => _orderStatusFilter = 'all'),
+                    ),
+                    ChoiceChip(
+                      label: Text('Verifying (${orders.where((o) => o.paymentStatus == PaymentStatus.verifying).length})'),
+                      selected: _orderStatusFilter == 'verifying',
+                      onSelected: (_) => setState(() => _orderStatusFilter = 'verifying'),
+                    ),
+                    ChoiceChip(
+                      label: Text('Pending (${orders.where((o) => o.paymentStatus == PaymentStatus.pendingPayment).length})'),
+                      selected: _orderStatusFilter == 'pending',
+                      onSelected: (_) => setState(() => _orderStatusFilter = 'pending'),
+                    ),
+                    ChoiceChip(
+                      label: Text('Paid (${orders.where((o) => o.paymentStatus == PaymentStatus.paid).length})'),
+                      selected: _orderStatusFilter == 'paid',
+                      onSelected: (_) => setState(() => _orderStatusFilter = 'paid'),
+                    ),
+                    ChoiceChip(
+                      label: Text('Rejected (${orders.where((o) => o.paymentStatus == PaymentStatus.rejected).length})'),
+                      selected: _orderStatusFilter == 'rejected',
+                      onSelected: (_) => setState(() => _orderStatusFilter = 'rejected'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (filteredOrders.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(28),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    child: const Center(child: Text('No matching orders found.')),
+                  )
+                else
+                  ...filteredOrders.map(
+                    (order) => Padding(
+                      padding: const EdgeInsets.only(bottom: 12.0),
+                      child: _buildOrderCard(context, sessionService, order),
+                    ),
+                  ),
+                const SizedBox(height: 70),
+              ],
             ),
     );
   }
 
   // ===========================================================================
-  // TAB 4: USERS / CUSTOMERS LIST
+  // TAB 4: USERS / CUSTOMERS LIST (Manage, Deactivate/Reactivate, Reset)
   // ===========================================================================
   Widget _buildCustomersTab(SessionService sessionService) {
-    final customers = sessionService.customers;
+    final currentAdminId = Provider.of<AuthService>(context, listen: false).currentUser?.id;
+    final allUsers = sessionService.customers;
+
+    final filteredUsers = allUsers.where((user) {
+      final isActive = user['is_active'] as bool? ?? true;
+      if (_userStatusFilter == 'active' && !isActive) return false;
+      if (_userStatusFilter == 'deactivated' && isActive) return false;
+
+      if (_userSearchQuery.trim().isNotEmpty) {
+        final q = _userSearchQuery.trim().toLowerCase();
+        final name = (user['full_name'] as String? ?? '').toLowerCase();
+        final email = (user['email'] as String? ?? '').toLowerCase();
+        final phone = (user['phone_number'] as String? ?? '').toLowerCase();
+        return name.contains(q) || email.contains(q) || phone.contains(q);
+      }
+      return true;
+    }).toList();
 
     return RefreshIndicator(
       onRefresh: _refreshAllData,
-      child: customers.isEmpty
-          ? const Center(child: Text('No registered profiles in Supabase.'))
-          : ListView.separated(
-              padding: const EdgeInsets.all(16.0),
-              itemCount: customers.length + 1,
-              separatorBuilder: (ctx, i) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                if (index == customers.length) return const SizedBox(height: 70);
-                final user = customers[index];
-                final role = user['role'] as String? ?? 'customer';
-                final isAdmin = role == 'admin';
-
-                return Container(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey.shade200),
-                  ),
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: isAdmin ? AppTheme.primaryBlack : AppTheme.sheinCoralLight,
-                      child: Icon(
-                        isAdmin ? Icons.admin_panel_settings : Icons.person,
-                        color: isAdmin ? Colors.white : AppTheme.sheinCoral,
-                        size: 20,
-                      ),
-                    ),
-                    title: Text(
-                      user['full_name'] as String? ?? 'User',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      '${user["phone_number"] ?? "No phone"} • ${user["email"] ?? "No email"}',
-                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                    ),
-                    trailing: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: isAdmin ? Colors.purple.shade50 : Colors.blue.shade50,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        role.toUpperCase(),
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: isAdmin ? Colors.purple : Colors.blue.shade800,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
+      child: ListView(
+        padding: const EdgeInsets.all(16.0),
+        children: [
+          // Search & Filter Controls
+          TextField(
+            decoration: InputDecoration(
+              hintText: 'Search users by name, phone, or email...',
+              prefixIcon: const Icon(Icons.search, size: 20),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: Colors.grey.shade300),
+              ),
             ),
+            onChanged: (val) => setState(() => _userSearchQuery = val),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: Text('All (${allUsers.length})'),
+                selected: _userStatusFilter == 'all',
+                onSelected: (_) => setState(() => _userStatusFilter = 'all'),
+              ),
+              ChoiceChip(
+                label: Text('Active (${allUsers.where((u) => u['is_active'] != false).length})'),
+                selected: _userStatusFilter == 'active',
+                onSelected: (_) => setState(() => _userStatusFilter = 'active'),
+              ),
+              ChoiceChip(
+                label: Text('Deactivated (${allUsers.where((u) => u['is_active'] == false).length})'),
+                selected: _userStatusFilter == 'deactivated',
+                onSelected: (_) => setState(() => _userStatusFilter = 'deactivated'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          if (filteredUsers.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(32),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.grey.shade200),
+              ),
+              child: const Center(child: Text('No matching user accounts found.')),
+            )
+          else
+            ...filteredUsers.map((user) {
+              final userId = user['id'] as String? ?? '';
+              final fullName = user['full_name'] as String? ?? 'User';
+              final email = user['email'] as String? ?? 'No email';
+              final phone = user['phone_number'] as String? ?? 'No phone';
+              final role = user['role'] as String? ?? 'customer';
+              final isAdmin = role == 'admin';
+              final isActive = user['is_active'] as bool? ?? true;
+              final isSelf = userId == currentAdminId;
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: isActive ? Colors.grey.shade200 : Colors.red.shade200,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          backgroundColor: !isActive
+                              ? Colors.red.shade50
+                              : (isAdmin ? AppTheme.primaryBlack : AppTheme.sheinCoralLight),
+                          child: Icon(
+                            !isActive
+                                ? Icons.block
+                                : (isAdmin ? Icons.admin_panel_settings : Icons.person),
+                            color: !isActive
+                                ? Colors.red.shade700
+                                : (isAdmin ? Colors.white : AppTheme.sheinCoral),
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      fullName,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        decoration: isActive ? null : TextDecoration.lineThrough,
+                                        color: isActive ? AppTheme.primaryBlack : Colors.grey,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (isSelf) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.grey.shade200,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: const Text('YOU', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold)),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '$phone • $email',
+                                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: isAdmin ? Colors.purple.shade50 : Colors.blue.shade50,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                role.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: isAdmin ? Colors.purple : Colors.blue.shade800,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: isActive ? Colors.green.shade300 : Colors.red.shade300,
+                                ),
+                              ),
+                              child: Text(
+                                isActive ? 'ACTIVE' : 'DEACTIVATED',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: isActive ? Colors.green.shade800 : Colors.red.shade800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (!isSelf) ...[
+                      const Divider(height: 18),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: Colors.indigo.shade700,
+                              side: BorderSide(color: Colors.indigo.shade200),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              minimumSize: Size.zero,
+                            ),
+                            icon: const Icon(Icons.lock_reset, size: 16),
+                            label: const Text('Reset User', style: TextStyle(fontSize: 11.5)),
+                            onPressed: () => _showResetUserModal(context, sessionService, user),
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: isActive ? Colors.red.shade700 : Colors.green.shade700,
+                              side: BorderSide(
+                                color: isActive ? Colors.red.shade200 : Colors.green.shade300,
+                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              minimumSize: Size.zero,
+                            ),
+                            icon: Icon(
+                              isActive ? Icons.person_off_outlined : Icons.person_add_alt_1_outlined,
+                              size: 16,
+                            ),
+                            label: Text(
+                              isActive ? 'Deactivate' : 'Reactivate',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: () => _confirmToggleUserActive(
+                              context,
+                              sessionService,
+                              userId: userId,
+                              fullName: fullName,
+                              targetActive: !isActive,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            }),
+          const SizedBox(height: 70),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSessionEarningsOverviewCard(SessionService sessionService) {
+    final sessions = sessionService.sessions;
+    final selectedSession = sessions.firstWhere(
+      (s) => s.id == _selectedOverviewSessionId,
+      orElse: () => sessionService.activeSession ?? sessions.first,
+    );
+    final stats = sessionService.getSessionStats(selectedSession.id);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.bar_chart_rounded, color: AppTheme.sheinCoral, size: 20),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Session Paid Count & Earnings',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.primaryBlack),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            key: ValueKey(selectedSession.id),
+            initialValue: selectedSession.id,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Inspect Specific Session',
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            items: sessions.map((s) {
+              return DropdownMenuItem(
+                value: s.id,
+                child: Text(
+                  '${s.sessionCode} (${s.status.displayName})',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              );
+            }).toList(),
+            onChanged: (val) {
+              if (val != null) {
+                setState(() => _selectedOverviewSessionId = val);
+              }
+            },
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.green.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Orders Paid',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.green.shade800),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${stats.paidCount} / ${stats.totalCount}',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.green.shade900),
+                      ),
+                      Text(
+                        '${stats.pendingCount} pending/verifying',
+                        style: TextStyle(fontSize: 10.5, color: Colors.green.shade700),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.teal.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Earned on Session',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.teal.shade800),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'MWK ${_currencyFormat.format(stats.totalEarnedMwk)}',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                      ),
+                      Text(
+                        'Pending: MWK ${_currencyFormat.format(stats.pendingMwk)}',
+                        style: TextStyle(fontSize: 10.5, color: Colors.teal.shade700),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmToggleUserActive(
+    BuildContext context,
+    SessionService sessionService, {
+    required String userId,
+    required String fullName,
+    required bool targetActive,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(targetActive ? 'Reactivate Account?' : 'Deactivate Account?'),
+        content: Text(
+          targetActive
+              ? 'Allow "$fullName" to sign in and place orders again?'
+              : 'Deactivate "$fullName"? Their active sessions will be signed out immediately and they will not be able to log in.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: targetActive ? AppTheme.successGreen : Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(targetActive ? 'Reactivate' : 'Deactivate'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !context.mounted) return;
+    final res = await sessionService.setUserActiveStatus(userId: userId, isActive: targetActive);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        backgroundColor: res.success ? AppTheme.successGreen : Colors.red,
+      ),
+    );
+  }
+
+  void _showResetUserModal(
+    BuildContext context,
+    SessionService sessionService,
+    Map<String, dynamic> user,
+  ) {
+    final userId = user['id'] as String? ?? '';
+    final fullName = user['full_name'] as String? ?? 'User';
+    final email = user['email'] as String? ?? '';
+    final tempPasswordCtrl = TextEditingController();
+    bool isSaving = false;
+    String? inlineError;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (modalCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 20,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Reset User Account', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(modalCtx).pop(),
+                      ),
+                    ],
+                  ),
+                  Text('$fullName ($email)', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Resetting restores active access, confirms email status, and signs out stale sessions. Optionally assign a new temporary password (min 6 characters):',
+                    style: TextStyle(fontSize: 12.5, color: Colors.black87),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: tempPasswordCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'New Temporary Password (Optional)',
+                      hintText: 'Leave blank to keep existing password',
+                      prefixIcon: Icon(Icons.vpn_key_outlined),
+                    ),
+                  ),
+                  if (inlineError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      inlineError!,
+                      style: TextStyle(color: Colors.red.shade700, fontSize: 12),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.primaryBlack,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            final pwd = tempPasswordCtrl.text.trim();
+                            if (pwd.isNotEmpty && pwd.length < 6) {
+                              setModalState(() {
+                                inlineError = 'Temporary password must be at least 6 characters.';
+                              });
+                              return;
+                            }
+                            setModalState(() {
+                              isSaving = true;
+                              inlineError = null;
+                            });
+                            final res = await sessionService.resetUserAccount(
+                              userId: userId,
+                              newPassword: pwd.isNotEmpty ? pwd : null,
+                            );
+                            if (!ctx.mounted) return;
+                            if (!res.success) {
+                              setModalState(() {
+                                isSaving = false;
+                                inlineError = res.message;
+                              });
+                              return;
+                            }
+                            Navigator.of(modalCtx).pop();
+                            if (pwd.isNotEmpty) {
+                              await Clipboard.setData(ClipboardData(text: pwd));
+                            }
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    pwd.isNotEmpty
+                                        ? '${res.message} Temporary password copied to clipboard.'
+                                        : res.message,
+                                  ),
+                                  backgroundColor: AppTheme.successGreen,
+                                ),
+                              );
+                            }
+                          },
+                    child: isSaving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Text('Confirm Account Reset', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -618,6 +1229,39 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          Builder(
+            builder: (context) {
+              final stats = sessionService.getSessionStats(session.id);
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.teal.shade50.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.teal.shade100),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.check_circle_outline, size: 15, color: Colors.teal.shade700),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Paid: ${stats.paidCount} / ${stats.totalCount} orders',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'Earned: MWK ${_currencyFormat.format(stats.totalEarnedMwk)}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
           const Divider(height: 24),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -635,6 +1279,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                 }).toList(),
                 onChanged: (newStatus) async {
                   if (newStatus != null && newStatus != session.status) {
+                    final needsConfirm =
+                        (session.status != SessionStatus.open && newStatus == SessionStatus.open) ||
+                        newStatus == SessionStatus.closed;
+                    if (needsConfirm) {
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text('Change Status to ${newStatus.displayName}?'),
+                          content: Text(
+                            newStatus == SessionStatus.open
+                                ? 'Re-opening "${session.sessionCode}" will allow customers to place and cancel orders in this batch again.'
+                                : 'Closing "${session.sessionCode}" marks this batch as completed and notifies customers.',
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                            ElevatedButton(
+                              onPressed: () => Navigator.of(ctx).pop(true),
+                              child: const Text('Confirm'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed != true || !context.mounted) return;
+                    }
+
                     final res = await sessionService.updateSessionStatus(
                       sessionId: session.id,
                       newStatus: newStatus,
@@ -850,10 +1519,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                           onPressed: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
-                                builder: (_) => Scaffold(
-                                  body: BrowserScreen(
-                                    initialUrl: item.productUrl.isNotEmpty ? item.productUrl : null,
-                                  ),
+                                builder: (_) => BrowserScreen(
+                                  initialUrl: item.productUrl.isNotEmpty ? item.productUrl : null,
                                 ),
                               ),
                             );
@@ -915,15 +1582,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                           ),
                           icon: const Icon(Icons.remove_red_eye, size: 14),
                           label: const Text('View Proof', style: TextStyle(fontSize: 11)),
-                          onPressed: () => _showProofPreviewDialog(context, order),
+                          onPressed: () => _showProofPreviewDialog(context, sessionService, order),
                         ),
                     ],
                   ),
                 ),
 
+                if (order.paymentStatus == PaymentStatus.rejected &&
+                    order.rejectionReason != null &&
+                    order.rejectionReason!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Text(
+                      'Rejection note: ${order.rejectionReason}',
+                      style: TextStyle(fontSize: 11.5, color: Colors.red.shade900),
+                    ),
+                  ),
+                ],
+
                 const Divider(height: 24),
 
-                // State Changer & Move Session Row
+                // State Changer, Move Session & Delete Row
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -940,6 +1626,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                       icon: const Icon(Icons.drive_file_move_outlined, size: 16),
                       label: const Text('Move Session', style: TextStyle(fontSize: 12)),
                       onPressed: () => _showMoveOrderSessionModal(context, sessionService, order),
+                    ),
+
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: Colors.red.shade700,
+                        side: BorderSide(color: Colors.red.shade200),
+                      ),
+                      icon: const Icon(Icons.delete_outline, size: 16),
+                      label: const Text('Delete', style: TextStyle(fontSize: 12)),
+                      onPressed: () => _confirmAdminDeleteOrder(context, sessionService, order),
                     ),
 
                     // Order State Selector Dropdown
@@ -973,15 +1670,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                             }).toList(),
                             onChanged: (newStatus) async {
                               if (newStatus != null && newStatus != order.paymentStatus) {
-                                final res = await sessionService.updateOrderPaymentStatus(
-                                  orderId: order.id,
-                                  status: newStatus,
+                                await _updateOrderStatusWithOptionalReason(
+                                  context,
+                                  sessionService,
+                                  order: order,
+                                  newStatus: newStatus,
                                 );
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(res.message)),
-                                  );
-                                }
                               }
                             },
                           ),
@@ -1006,65 +1700,124 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
     final codeCtrl = TextEditingController(text: 'SHEIN-MW-${DateFormat("MMM").format(DateTime.now()).toUpperCase()}-01');
     final rateCtrl = TextEditingController(text: '1750');
     final targetCtrl = TextEditingController(text: '1500');
+    bool isSaving = false;
+    String? inlineError;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom + 20, left: 20, right: 20, top: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Create Procurement Session', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              const Text('Directly opens a live purchasing batch for customers.', style: TextStyle(color: Colors.black54, fontSize: 13)),
-              const SizedBox(height: 16),
-              TextField(
-                controller: codeCtrl,
-                decoration: const InputDecoration(labelText: 'Session Code (Batch Identifier)', hintText: 'e.g. SHEIN-MW-2026-02'),
+        return StatefulBuilder(
+          builder: (modalCtx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 20,
+                left: 20,
+                right: 20,
+                top: 20,
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: rateCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Exchange Rate (MWK per 1 USD)', hintText: '1750'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: targetCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Target Batch Goal (USD)', hintText: '1500'),
-              ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryBlack,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Create Procurement Session', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.of(modalCtx).pop()),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text('Directly opens a live purchasing batch for customers.', style: TextStyle(color: Colors.black54, fontSize: 13)),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: codeCtrl,
+                      decoration: const InputDecoration(labelText: 'Session Code (Batch Identifier)', hintText: 'e.g. SHEIN-MW-2026-02'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: rateCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'Exchange Rate (MWK per 1 USD)', hintText: '1750'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: targetCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'Target Batch Goal (USD)', hintText: '1500'),
+                    ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(inlineError!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+                    ],
+                    const SizedBox(height: 20),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.primaryBlack,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      onPressed: isSaving
+                          ? null
+                          : () async {
+                              final code = codeCtrl.text.trim();
+                              final rate = double.tryParse(rateCtrl.text.trim());
+                              final target = double.tryParse(targetCtrl.text.trim());
+
+                              if (code.isEmpty) {
+                                setModalState(() => inlineError = 'Please enter a valid session batch code.');
+                                return;
+                              }
+                              if (rate == null || rate <= 0) {
+                                setModalState(() => inlineError = 'Please enter a valid exchange rate greater than 0.');
+                                return;
+                              }
+                              if (target == null || target < 0) {
+                                setModalState(() => inlineError = 'Please enter a valid non-negative target goal.');
+                                return;
+                              }
+
+                              setModalState(() {
+                                isSaving = true;
+                                inlineError = null;
+                              });
+
+                              final res = await sessionService.createSession(
+                                sessionCode: code,
+                                exchangeRate: rate,
+                                targetAmountUsd: target,
+                              );
+
+                              if (!modalCtx.mounted) return;
+                              if (!res.success) {
+                                setModalState(() {
+                                  isSaving = false;
+                                  inlineError = res.message;
+                                });
+                                return;
+                              }
+                              Navigator.of(modalCtx).pop();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(res.message), backgroundColor: AppTheme.successGreen),
+                                );
+                              }
+                            },
+                      child: isSaving
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Text('Create Batch Session in Supabase'),
+                    ),
+                  ],
                 ),
-                onPressed: () async {
-                  final code = codeCtrl.text.trim();
-                  final rate = double.tryParse(rateCtrl.text.trim()) ?? 1750.0;
-                  final target = double.tryParse(targetCtrl.text.trim()) ?? 1000.0;
-
-                  final res = await sessionService.createSession(
-                    sessionCode: code,
-                    exchangeRate: rate,
-                    targetAmountUsd: target,
-                  );
-
-                  if (ctx.mounted) {
-                    Navigator.of(ctx).pop();
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res.message)));
-                  }
-                },
-                child: const Text('Create Batch Session in Supabase'),
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -1088,6 +1841,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
     );
     SessionStatus selectedStatus = session.status;
     bool isSaving = false;
+    String? inlineError;
 
     showModalBottomSheet(
       context: context,
@@ -1178,6 +1932,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                         }
                       },
                     ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(inlineError!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+                    ],
                     const SizedBox(height: 24),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
@@ -1193,26 +1951,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                               final target = double.tryParse(targetCtrl.text.trim());
 
                               if (code.isEmpty) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Please enter a session code.')),
-                                );
+                                setModalState(() => inlineError = 'Please enter a session code.');
                                 return;
                               }
                               if (rate == null || rate <= 0) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Please enter a valid exchange rate.')),
-                                );
+                                setModalState(() => inlineError = 'Please enter a valid exchange rate.');
                                 return;
                               }
                               if (target == null || target < 0) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Please enter a valid target amount.')),
-                                );
+                                setModalState(() => inlineError = 'Please enter a valid target amount.');
                                 return;
                               }
 
                               setModalState(() {
                                 isSaving = true;
+                                inlineError = null;
                               });
 
                               final res = await sessionService.updateSession(
@@ -1223,12 +1976,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                                 status: selectedStatus,
                               );
 
-                              if (modalContext.mounted) {
-                                Navigator.of(modalContext).pop();
+                              if (!modalContext.mounted) return;
+                              if (!res.success) {
+                                setModalState(() {
+                                  isSaving = false;
+                                  inlineError = res.message;
+                                });
+                                return;
+                              }
+
+                              Navigator.of(modalContext).pop();
+                              if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text(res.message),
-                                    backgroundColor: res.success ? AppTheme.successGreen : Colors.red,
+                                    backgroundColor: AppTheme.successGreen,
                                   ),
                                 );
                               }
@@ -1276,14 +2038,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                 ],
               ),
               Text(
-                'Consolidates verified customer items for single Shein order checkout.',
+                'Consolidates confirmed paid customer items for single Shein order checkout.',
                 style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
               ),
               const Divider(height: 20),
               if (consolidated.isEmpty)
                 const Expanded(
                   child: Center(
-                    child: Text('No paid or verified orders in this batch yet.', style: TextStyle(color: Colors.black54)),
+                    child: Text('No confirmed paid orders in this batch yet.', style: TextStyle(color: Colors.black54)),
                   ),
                 )
               else
@@ -1317,7 +2079,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                             onPressed: () {
                               Navigator.of(ctx).pop();
                               Navigator.of(context).push(
-                                MaterialPageRoute(builder: (_) => const Scaffold(body: BrowserScreen())),
+                                MaterialPageRoute(
+                                  builder: (_) => BrowserScreen(
+                                    initialUrl: item.productUrl.isNotEmpty ? item.productUrl : null,
+                                  ),
+                                ),
                               );
                             },
                           ),
@@ -1334,16 +2100,38 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
   }
 
   void _confirmDeleteSession(BuildContext context, SessionService sessionService, ProcurementSessionModel session) {
+    final stats = sessionService.getSessionStats(session.id);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Session?'),
-        content: Text('Are you sure you want to delete session "${session.sessionCode}" from Supabase?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Are you sure you want to delete session "${session.sessionCode}" from Supabase?'),
+            if (stats.totalCount > 0) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Text(
+                  'Warning: This batch contains ${stats.totalCount} order(s) (${stats.paidCount} confirmed paid totaling MWK ${_currencyFormat.format(stats.totalEarnedMwk)}). Deleting the session will permanently delete all associated orders and payment records!',
+                  style: TextStyle(fontSize: 12, color: Colors.red.shade900, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ],
+        ),
         actions: [
           TextButton(child: const Text('Cancel'), onPressed: () => Navigator.of(ctx).pop()),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            child: const Text('Delete'),
+            child: Text(stats.totalCount > 0 ? 'Delete Session & Orders' : 'Delete'),
             onPressed: () async {
               Navigator.of(ctx).pop();
               final res = await sessionService.deleteSession(session.id);
@@ -1355,7 +2143,106 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
     );
   }
 
-  void _showProofPreviewDialog(BuildContext context, SessionOrderModel order) {
+  Future<void> _updateOrderStatusWithOptionalReason(
+    BuildContext context,
+    SessionService sessionService, {
+    required SessionOrderModel order,
+    required PaymentStatus newStatus,
+  }) async {
+    String? reason;
+    if (newStatus == PaymentStatus.rejected) {
+      final reasonCtrl = TextEditingController(text: order.rejectionReason ?? '');
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Reject Payment Proof'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Optionally provide a reason so the customer knows what to fix when re-uploading:',
+                style: TextStyle(fontSize: 12.5, color: Colors.black87),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: reasonCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  hintText: 'e.g. Blurry receipt or amount mismatch',
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Reject Payment'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !context.mounted) return;
+      reason = reasonCtrl.text.trim();
+    }
+
+    final res = await sessionService.updateOrderPaymentStatus(
+      orderId: order.id,
+      status: newStatus,
+      rejectionReason: reason,
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.success ? AppTheme.successGreen : Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmAdminDeleteOrder(
+    BuildContext context,
+    SessionService sessionService,
+    SessionOrderModel order,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Customer Order?'),
+        content: Text(
+          'Permanently delete order for ${order.customerName ?? "customer"} (MWK ${_currencyFormat.format(order.totalCostLocal)})?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete Order'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final res = await sessionService.deleteUserOrder(order.id, isAdmin: true);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.success ? AppTheme.successGreen : Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _showProofPreviewDialog(
+    BuildContext context,
+    SessionService sessionService,
+    SessionOrderModel order,
+  ) {
     final url = order.proofOfPaymentUrl;
     if (url == null || url.isEmpty) return;
 
@@ -1366,7 +2253,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           child: Container(
             width: MediaQuery.of(context).size.width * 0.9,
-            constraints: const BoxConstraints(maxWidth: 520, maxHeight: 680),
+            constraints: const BoxConstraints(maxWidth: 520, maxHeight: 700),
             padding: const EdgeInsets.all(16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1437,6 +2324,52 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                   ),
                 ),
                 const SizedBox(height: 12),
+                if (order.paymentStatus != PaymentStatus.paid) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.red.shade700,
+                            side: BorderSide(color: Colors.red.shade300),
+                          ),
+                          icon: const Icon(Icons.close, size: 16),
+                          label: const Text('Reject', style: TextStyle(fontSize: 12)),
+                          onPressed: () async {
+                            Navigator.of(ctx).pop();
+                            await _updateOrderStatusWithOptionalReason(
+                              context,
+                              sessionService,
+                              order: order,
+                              newStatus: PaymentStatus.rejected,
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.successGreen,
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.check, size: 16),
+                          label: const Text('Confirm Paid', style: TextStyle(fontSize: 12)),
+                          onPressed: () async {
+                            Navigator.of(ctx).pop();
+                            await _updateOrderStatusWithOptionalReason(
+                              context,
+                              sessionService,
+                              order: order,
+                              newStatus: PaymentStatus.paid,
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Row(
                   children: [
                     Expanded(
@@ -1503,7 +2436,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                     'Customer: ${order.customerName ?? "Customer"} • Total: MWK ${_currencyFormat.format(order.totalCostLocal)}',
                     style: const TextStyle(fontSize: 12, color: Colors.black54),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Note: Order MWK totals will be recalculated automatically using the target batch exchange rate.',
+                    style: TextStyle(fontSize: 11.5, color: Colors.blue.shade800),
+                  ),
+                  const SizedBox(height: 12),
                   const Text('Select Target Procurement Batch:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                   const SizedBox(height: 8),
                   if (sessions.isEmpty)
@@ -1520,6 +2458,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                         itemBuilder: (context, index) {
                           final session = sessions[index];
                           final isCurrent = session.id == order.sessionId;
+                          final isClosed = session.status == SessionStatus.closed;
                           final isSelected = session.id == selectedSessionId;
 
                           return Container(
@@ -1530,13 +2469,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                                 width: isSelected ? 1.5 : 1.0,
                               ),
                               borderRadius: BorderRadius.circular(10),
-                              color: isSelected ? AppTheme.sheinCoralLight.withValues(alpha: 0.2) : Colors.white,
+                              color: isClosed
+                                  ? Colors.grey.shade100
+                                  : (isSelected ? AppTheme.sheinCoralLight.withValues(alpha: 0.2) : Colors.white),
                             ),
                             child: ListTile(
                               dense: true,
+                              enabled: !isClosed,
                               leading: Icon(
                                 isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
-                                color: isSelected ? AppTheme.sheinCoral : Colors.grey,
+                                color: isClosed ? Colors.grey.shade400 : (isSelected ? AppTheme.sheinCoral : Colors.grey),
                                 size: 20,
                               ),
                               title: Row(
@@ -1555,11 +2497,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                                 'Status: ${session.status.displayName} • Rate: MWK ${_currencyFormat.format(session.exchangeRate)}',
                                 style: const TextStyle(fontSize: 11),
                               ),
-                              onTap: () {
-                                setModalState(() {
-                                  selectedSessionId = session.id;
-                                });
-                              },
+                              onTap: isClosed
+                                  ? null
+                                  : () {
+                                      setModalState(() {
+                                        selectedSessionId = session.id;
+                                      });
+                                    },
                             ),
                           );
                         },
@@ -1650,30 +2594,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
           ),
           const SizedBox(height: 16),
 
-          // Header with Add Button
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Configured Accounts (${paymentAccounts.length})',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.primaryBlack,
-                ),
-              ),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryBlack,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  minimumSize: const Size(0, 36),
-                ),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add Account', style: TextStyle(fontSize: 12)),
-                onPressed: () => _showAddEditPaymentDetailModal(context, sessionService),
-              ),
-            ],
+          Text(
+            'Configured Accounts (${paymentAccounts.length})',
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.primaryBlack,
+            ),
           ),
           const SizedBox(height: 12),
 
@@ -1888,6 +2815,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
     final branchNameCtrl = TextEditingController(text: existing?.branchName ?? '');
     final instructionsCtrl = TextEditingController(text: existing?.instructions ?? '');
     bool isActive = existing?.isActive ?? true;
+    bool isSaving = false;
+    String? inlineError;
 
     showModalBottomSheet(
       context: context,
@@ -1895,7 +2824,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
       backgroundColor: Colors.transparent,
       builder: (modalCtx) {
         return StatefulBuilder(
-          builder: (context, setModalState) {
+          builder: (ctx, setModalState) {
             return Container(
               decoration: const BoxDecoration(
                 color: Colors.white,
@@ -2041,6 +2970,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                         });
                       },
                     ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(inlineError!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+                    ],
                     const SizedBox(height: 20),
 
                     // Submit button
@@ -2050,60 +2983,79 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                      onPressed: () async {
-                        if (accountNameCtrl.text.trim().isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Please enter the account owner name.')),
-                          );
-                          return;
-                        }
-                        if (accountNumberCtrl.text.trim().isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Please enter the account or mobile number.')),
-                          );
-                          return;
-                        }
+                      onPressed: isSaving
+                          ? null
+                          : () async {
+                              if (selectedType == PaymentDetailType.bank && bankNameCtrl.text.trim().isEmpty) {
+                                setModalState(() => inlineError = 'Please enter the bank name.');
+                                return;
+                              }
+                              if (accountNameCtrl.text.trim().isEmpty) {
+                                setModalState(() => inlineError = 'Please enter the account owner name.');
+                                return;
+                              }
+                              if (accountNumberCtrl.text.trim().isEmpty) {
+                                setModalState(() => inlineError = 'Please enter the account or mobile number.');
+                                return;
+                              }
 
-                        bool ok;
-                        if (isEdit) {
-                          ok = await sessionService.updatePaymentDetail(
-                            id: existing.id,
-                            type: selectedType,
-                            accountName: accountNameCtrl.text,
-                            accountNumber: accountNumberCtrl.text,
-                            bankName: bankNameCtrl.text,
-                            branchName: branchNameCtrl.text,
-                            instructions: instructionsCtrl.text,
-                            isActive: isActive,
-                          );
-                        } else {
-                          ok = await sessionService.addPaymentDetail(
-                            type: selectedType,
-                            accountName: accountNameCtrl.text,
-                            accountNumber: accountNumberCtrl.text,
-                            bankName: bankNameCtrl.text,
-                            branchName: branchNameCtrl.text,
-                            instructions: instructionsCtrl.text,
-                            isActive: isActive,
-                          );
-                        }
+                              setModalState(() {
+                                isSaving = true;
+                                inlineError = null;
+                              });
 
-                        if (modalCtx.mounted) {
-                          Navigator.of(modalCtx).pop();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(ok
-                                  ? (isEdit ? 'Payment account updated!' : 'Payment account added!')
-                                  : 'Operation failed. Please check your connection.'),
-                              backgroundColor: ok ? AppTheme.successGreen : Colors.red,
+                              bool ok;
+                              if (isEdit) {
+                                ok = await sessionService.updatePaymentDetail(
+                                  id: existing.id,
+                                  type: selectedType,
+                                  accountName: accountNameCtrl.text,
+                                  accountNumber: accountNumberCtrl.text,
+                                  bankName: bankNameCtrl.text,
+                                  branchName: branchNameCtrl.text,
+                                  instructions: instructionsCtrl.text,
+                                  isActive: isActive,
+                                );
+                              } else {
+                                ok = await sessionService.addPaymentDetail(
+                                  type: selectedType,
+                                  accountName: accountNameCtrl.text,
+                                  accountNumber: accountNumberCtrl.text,
+                                  bankName: bankNameCtrl.text,
+                                  branchName: branchNameCtrl.text,
+                                  instructions: instructionsCtrl.text,
+                                  isActive: isActive,
+                                );
+                              }
+
+                              if (!modalCtx.mounted) return;
+                              if (!ok) {
+                                setModalState(() {
+                                  isSaving = false;
+                                  inlineError = 'Operation failed. Please check your connection.';
+                                });
+                                return;
+                              }
+                              Navigator.of(modalCtx).pop();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(isEdit ? 'Payment account updated!' : 'Payment account added!'),
+                                    backgroundColor: AppTheme.successGreen,
+                                  ),
+                                );
+                              }
+                            },
+                      child: isSaving
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : Text(
+                              isEdit ? 'Save Changes' : 'Create Payment Account',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
                             ),
-                          );
-                        }
-                      },
-                      child: Text(
-                        isEdit ? 'Save Changes' : 'Create Payment Account',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
                     ),
                   ],
                 ),
@@ -2162,6 +3114,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
             onPressed: () async {
               Navigator.of(ctx).pop();
               await authService.logout();
+              if (context.mounted && Navigator.of(context).canPop()) {
+                Navigator.of(context).popUntil((route) => route.isFirst);
+              }
             },
           ),
         ],

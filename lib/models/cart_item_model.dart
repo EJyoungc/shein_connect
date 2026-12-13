@@ -13,6 +13,7 @@ class CartItem {
   final int quantity;
   final DateTime addedAt;
   final String? notes;
+  final bool isPriceVerified;
 
   CartItem({
     required this.id,
@@ -29,6 +30,7 @@ class CartItem {
     this.quantity = 1,
     DateTime? addedAt,
     this.notes,
+    this.isPriceVerified = true,
   }) : addedAt = addedAt ?? DateTime.now();
 
   double get totalPrice => numericPrice * quantity;
@@ -48,6 +50,7 @@ class CartItem {
         'quantity': quantity,
         'addedAt': addedAt.toIso8601String(),
         'notes': notes,
+        'isPriceVerified': isPriceVerified,
       };
 
   factory CartItem.fromJson(Map<String, dynamic> json) => CartItem(
@@ -67,6 +70,7 @@ class CartItem {
             ? DateTime.tryParse(json['addedAt'] as String) ?? DateTime.now()
             : DateTime.now(),
         notes: json['notes'] as String?,
+        isPriceVerified: json['isPriceVerified'] as bool? ?? true,
       );
 
   /// Converts from Supabase public.cart_items row
@@ -81,20 +85,27 @@ class CartItem {
       currency: '\$',
       imageUrl: row['image_url'] as String?,
       variation: row['selected_option'] as String?,
-      quantity: 1,
+      quantity: (row['quantity'] as num?)?.toInt() ?? 1,
+      notes: row['notes'] as String?,
       addedAt: row['created_at'] != null ? DateTime.tryParse(row['created_at'] as String) : null,
     );
   }
 
   /// Converts to Supabase public.cart_items insert payload
-  Map<String, dynamic> toDbInsert(String userId) {
+  Map<String, dynamic> toDbInsert(String userId, {bool includeExtendedFields = true}) {
+    final optionText = [variation, color, size]
+        .whereType<String>()
+        .where((s) => s.isNotEmpty)
+        .join(' / ');
     return {
       'user_id': userId,
       'product_name': name,
       'product_url': url,
       'image_url': imageUrl ?? '',
       'price_usd': numericPrice,
-      'selected_option': [variation, color, size].whereType<String>().where((s) => s.isNotEmpty).join(' / '),
+      'selected_option': optionText,
+      if (includeExtendedFields) 'quantity': quantity,
+      if (includeExtendedFields && notes != null) 'notes': notes,
     };
   }
 
@@ -113,6 +124,7 @@ class CartItem {
     int? quantity,
     DateTime? addedAt,
     String? notes,
+    bool? isPriceVerified,
   }) {
     return CartItem(
       id: id ?? this.id,
@@ -129,6 +141,7 @@ class CartItem {
       quantity: quantity ?? this.quantity,
       addedAt: addedAt ?? this.addedAt,
       notes: notes ?? this.notes,
+      isPriceVerified: isPriceVerified ?? this.isPriceVerified,
     );
   }
 

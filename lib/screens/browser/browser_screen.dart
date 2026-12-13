@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -9,7 +10,8 @@ import 'package:webview_flutter/webview_flutter.dart' as wf;
 import 'package:webview_windows/webview_windows.dart' as ww;
 
 import '../../models/cart_item_model.dart';
-import '../../services/cart_service.dart';
+import '../../services/auth_service.dart';
+import '../../services/share_intent_service.dart';
 import '../../utils/app_theme.dart';
 import 'product_capture_modal.dart';
 
@@ -23,7 +25,15 @@ class BrowserScreen extends StatefulWidget {
 }
 
 class _BrowserScreenState extends State<BrowserScreen> {
-  static const String _defaultSheinUrl = 'https://m.shein.com';
+  static const String _customerSheinUrl = 'https://m.shein.com';
+  static const String _adminSheinUrl = 'https://www.shein.com';
+  static const String _adminSheinLoginUrl = 'https://www.shein.com/user/auth/login';
+
+  // Separate browser user-agents for Customers (mobile DOM capture) vs Administrators (desktop Shein login & procurement)
+  static const String _customerMobileUserAgent =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
+  static const String _adminDesktopUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 SheInConnectAdmin/1.0';
 
   final TextEditingController _urlController = TextEditingController();
 
@@ -38,16 +48,45 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   bool _isLoading = true;
   double _progress = 0.0;
-  String _currentUrl = _defaultSheinUrl;
+  String _currentUrl = _customerSheinUrl;
   String _pageTitle = 'SHEIN Official Online Store';
+
+  // Role & User-Agent separation tracking
+  bool _isAdminMode = false;
+  bool _roleInitialized = false;
+
+  // Shared link auto-capture tracking
+  ShareIntentService? _shareService;
+  bool _autoCapturePending = false;
+  Timer? _autoCaptureFallbackTimer;
+
+  // Docked FAB positions so user can move it if an element sits underneath
+  int _fabPositionIndex = 0; // 0 = endFloat (bottom-right), 1 = startFloat (bottom-left), 2 = endTop (top-right)
 
   bool get _isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   bool get _isWindows => !kIsWeb && Platform.isWindows;
+  String get _defaultHomeUrl => _isAdminMode ? _adminSheinUrl : _customerSheinUrl;
+  String get _activeUserAgent => _isAdminMode ? _adminDesktopUserAgent : _customerMobileUserAgent;
+
+  FloatingActionButtonLocation get _fabLocation {
+    switch (_fabPositionIndex % 3) {
+      case 1:
+        return FloatingActionButtonLocation.startFloat;
+      case 2:
+        return FloatingActionButtonLocation.endTop;
+      case 0:
+      default:
+        return FloatingActionButtonLocation.endFloat;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _currentUrl = widget.initialUrl ?? _defaultSheinUrl;
+    final auth = Provider.of<AuthService>(context, listen: false);
+    _isAdminMode = auth.isAdmin;
+    _roleInitialized = true;
+    _currentUrl = widget.initialUrl ?? _defaultHomeUrl;
     _urlController.text = _currentUrl;
 
     if (_isMobile) {
@@ -57,14 +96,94 @@ class _BrowserScreenState extends State<BrowserScreen> {
     } else {
       _isLoading = false;
     }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumeAnySharedLink();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+
+    // Listen for shared links coming from the original Shein app
+    final shareSrv = Provider.of<ShareIntentService>(context, listen: false);
+    if (_shareService != shareSrv) {
+      _shareService?.removeListener(_onSharedLinkArrived);
+      _shareService = shareSrv;
+      _shareService?.addListener(_onSharedLinkArrived);
+    }
+
+    // Reconfigure browser user-agent & clear isolated session cookies if Admin/User role switched
+    final isAdminNow = Provider.of<AuthService>(context).isAdmin;
+    if (_roleInitialized && _isAdminMode != isAdminNow) {
+      _isAdminMode = isAdminNow;
+      _applyRoleBrowserAgentAndIsolateCookies();
+    }
+  }
+
+  Future<void> _applyRoleBrowserAgentAndIsolateCookies() async {
+    if (_isMobile) {
+      try {
+        await wf.WebViewCookieManager().clearCookies();
+      } catch (_) {}
+      await _mobileController?.setUserAgent(_activeUserAgent);
+      _loadUrl(_defaultHomeUrl);
+    } else if (_isWindows && _isWindowsInitialized && _windowsController != null) {
+      try {
+        await _windowsController?.clearCookies();
+        await _windowsController?.clearCache();
+      } catch (_) {}
+      await _windowsController?.setUserAgent(_activeUserAgent);
+      _loadUrl(_defaultHomeUrl);
+    }
+  }
+
+  void _onSharedLinkArrived() {
+    _consumeAnySharedLink();
+  }
+
+  void _consumeAnySharedLink() {
+    if (!mounted) return;
+    final shareSrv = _shareService ?? Provider.of<ShareIntentService>(context, listen: false);
+    final payload = shareSrv.consumePendingSharedUrl();
+    if (payload == null) return;
+
+    _autoCapturePending = payload.autoCapture;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Shared Shein link received! Opening & preparing capture...'),
+        backgroundColor: AppTheme.primaryBlack,
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 2),
+      ),
+    );
+
+    _loadUrl(payload.url);
+
+    // Fallback safety timer in case redirects or desktop fallback don't trigger onPageFinished
+    _autoCaptureFallbackTimer?.cancel();
+    _autoCaptureFallbackTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted && _autoCapturePending) {
+        _autoCapturePending = false;
+        if (!_currentUrl.contains('sharejump') && !_currentUrl.contains('onelink')) {
+          _captureProductDetails();
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Page is still redirecting. Tap "Capture" once the product page finishes loading.'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      }
+    });
   }
 
   void _initMobileWebview() {
     _mobileController = wf.WebViewController()
       ..setJavaScriptMode(wf.JavaScriptMode.unrestricted)
-      ..setUserAgent(
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1',
-      )
+      ..setUserAgent(_activeUserAgent)
       ..setNavigationDelegate(
         wf.NavigationDelegate(
           onProgress: (int progress) {
@@ -84,15 +203,24 @@ class _BrowserScreenState extends State<BrowserScreen> {
             }
           },
           onPageFinished: (String url) async {
-            if (mounted) {
-              final title = await _mobileController?.getTitle();
-              setState(() {
-                _isLoading = false;
-                _currentUrl = url;
-                _urlController.text = url;
-                if (title != null && title.isNotEmpty) {
-                  _pageTitle = title;
-                }
+            if (!mounted) return;
+            final title = await _mobileController?.getTitle();
+            if (!mounted) return;
+            setState(() {
+              _isLoading = false;
+              _currentUrl = url;
+              _urlController.text = url;
+              if (title != null && title.isNotEmpty) {
+                _pageTitle = title;
+              }
+            });
+
+            // Auto-capture once shared redirect settles on the product page
+            if (_autoCapturePending && !url.contains('sharejump') && !url.contains('onelink')) {
+              _autoCapturePending = false;
+              _autoCaptureFallbackTimer?.cancel();
+              Future.delayed(const Duration(milliseconds: 700), () {
+                if (mounted) _captureProductDetails();
               });
             }
           },
@@ -107,9 +235,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _windowsController = controller;
 
       await controller.initialize();
-      await controller.setUserAgent(
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      );
+      await controller.setUserAgent(_activeUserAgent);
 
       controller.url.listen((url) {
         if (mounted) {
@@ -122,9 +248,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
       controller.loadingState.listen((state) {
         if (mounted) {
+          final loading = (state == ww.LoadingState.loading);
           setState(() {
-            _isLoading = (state == ww.LoadingState.loading);
+            _isLoading = loading;
           });
+          if (!loading && _autoCapturePending && !_currentUrl.contains('sharejump')) {
+            _autoCapturePending = false;
+            _autoCaptureFallbackTimer?.cancel();
+            Future.delayed(const Duration(milliseconds: 700), () {
+              if (mounted) _captureProductDetails();
+            });
+          }
         }
       });
 
@@ -166,6 +300,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   void dispose() {
+    _autoCaptureFallbackTimer?.cancel();
+    _shareService?.removeListener(_onSharedLinkArrived);
     _urlController.dispose();
     if (_isWindows) {
       _windowsController?.dispose();
@@ -180,7 +316,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         url = 'https://$url';
       } else {
         // Search on Shein
-        url = 'https://m.shein.com/pdsearch/${Uri.encodeComponent(url)}';
+        url = '${_isAdminMode ? _adminSheinUrl : _customerSheinUrl}/pdsearch/${Uri.encodeComponent(url)}';
       }
     }
 
@@ -196,10 +332,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _windowsController!.loadUrl(url);
     } else {
       setState(() => _isLoading = false);
+      if (_autoCapturePending) {
+        _autoCapturePending = false;
+        _autoCaptureFallbackTimer?.cancel();
+        _captureProductDetails();
+      }
     }
   }
 
-  /// Core JavaScript extractor to capture product data from the live Shein page
+  /// Core JavaScript extractor to capture product data from the live Shein page (supports mobile & desktop DOM)
   Future<void> _captureProductDetails() async {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -209,7 +350,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ),
     );
 
-    // JavaScript to extract product attributes from Shein
+    // JavaScript to extract product attributes from Shein (mobile & desktop compatible)
     const jsExtractor = '''
       (function() {
         try {
@@ -224,12 +365,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
           }
 
           var price = "";
+          var priceExtracted = false;
           var metaPrice = document.querySelector('meta[property="product:price:amount"], meta[property="og:price:amount"]');
           if (metaPrice && metaPrice.content) {
             price = "\$" + metaPrice.content;
+            priceExtracted = true;
           } else {
-            var priceElem = document.querySelector('.goods-price, .product-intro__head-price, .original-price, .from, [class*="price"]');
-            if (priceElem) price = priceElem.innerText.trim();
+            var priceElem = document.querySelector('.goods-price, .product-intro__head-price, .discount, .original-price, .from, [class*="price"]');
+            if (priceElem && priceElem.innerText.trim()) {
+              price = priceElem.innerText.trim();
+              priceExtracted = true;
+            }
           }
 
           var image = "";
@@ -237,13 +383,22 @@ class _BrowserScreenState extends State<BrowserScreen> {
           if (metaImg && metaImg.content) {
             image = metaImg.content;
           } else {
-            var imgElem = document.querySelector('.goods-img, img[src*="shein"], .swiper-slide-active img');
+            var imgElem = document.querySelector('.goods-img, .product-intro__main-image img, img[src*="shein"], img[src*="ltwebstatic"], .swiper-slide-active img');
             if (imgElem) image = imgElem.src;
           }
 
           var color = "";
-          var colorElem = document.querySelector('.goods-color__name, .color-select .active, [class*="color"]');
+          var colorElem = document.querySelector('.goods-color__name, .product-intro__color-title .val, .color-select .active, [class*="color"] .active');
           if (colorElem) color = colorElem.innerText.trim();
+
+          var size = "";
+          var sizeElem = document.querySelector('.product-intro__size-radio_active, .goods-size__item--active, [class*="size"] .active');
+          if (sizeElem) size = sizeElem.innerText.trim();
+
+          var variationText = "Standard";
+          if (color && size) variationText = "Color: " + color + " / Size: " + size;
+          else if (color) variationText = "Color: " + color;
+          else if (size) variationText = "Size: " + size;
 
           var desc = "";
           var metaDesc = document.querySelector('meta[name="description"], meta[property="og:description"]');
@@ -253,8 +408,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
             url: window.location.href,
             name: title || "Shein Fashion Item",
             price: price || "\$19.99",
+            priceExtracted: priceExtracted,
             imageUrl: image || "",
-            variation: color ? ("Color: " + color) : "Standard",
+            variation: variationText,
             description: desc || ""
           });
         } catch(e) {
@@ -262,6 +418,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             url: window.location.href,
             name: document.title,
             price: "\$19.99",
+            priceExtracted: false,
             imageUrl: "",
             variation: "Standard",
             description: ""
@@ -276,7 +433,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
       try {
         final result = await _mobileController!.runJavaScriptReturningResult(jsExtractor);
         final rawString = result.toString();
-        // Remove surrounding quotes if double-encoded
         String jsonClean = rawString;
         if (jsonClean.startsWith('"') && jsonClean.endsWith('"')) {
           jsonClean = jsonDecode(jsonClean);
@@ -315,7 +471,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
     // Fallback if scraping didn't produce data
     capturedItem ??= _buildFallbackItem(_currentUrl);
-    // End of extraction block
     if (!mounted) return;
 
     // Show capture modal
@@ -333,7 +488,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             children: [
               Icon(Icons.check_circle, color: Colors.white),
               SizedBox(width: 8),
-              Text('Product successfully added to Shein Proc Cart!'),
+              Text('Product successfully added to SheIn Connect Cart!'),
             ],
           ),
           backgroundColor: AppTheme.successGreen,
@@ -346,15 +501,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
   CartItem _buildCartItemFromMap(Map<String, dynamic> data) {
     final priceStr = data['price']?.toString() ?? '\$19.99';
     final rawPrice = CartItem.parsePriceToNumber(priceStr);
+    final extracted = (data['priceExtracted'] == true) && rawPrice > 0;
     return CartItem(
       id: 'item_${DateTime.now().millisecondsSinceEpoch}',
       url: data['url']?.toString() ?? _currentUrl,
       name: data['name']?.toString() ?? 'Shein Product',
-      price: priceStr,
-      numericPrice: rawPrice > 0 ? rawPrice : 19.99,
+      price: extracted ? priceStr : '\$0.00',
+      numericPrice: extracted ? rawPrice : 0.0,
       imageUrl: (data['imageUrl']?.toString().isNotEmpty ?? false) ? data['imageUrl'] : null,
       variation: data['variation']?.toString() ?? 'Color: Multi / Standard',
       description: data['description']?.toString() ?? 'Shein procurement item.',
+      isPriceVerified: extracted,
     );
   }
 
@@ -377,14 +534,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
       id: 'item_${DateTime.now().millisecondsSinceEpoch}',
       url: url,
       name: detectedName,
-      price: '\$18.50',
-      numericPrice: 18.50,
+      price: '\$0.00',
+      numericPrice: 0.0,
       variation: 'Color: Default / Size: M',
       description: 'Imported from Shein Online Store',
+      isPriceVerified: false,
     );
   }
 
-  /// Attempts to fetch product title, price, and image via HTTP when on Desktop / fallback
+  /// Attempts to fetch product title, price, and image via HTTP when on Desktop / shared link fallback
   Future<CartItem?> _scrapeProductHttp(String url) async {
     try {
       final uri = Uri.tryParse(url);
@@ -394,16 +552,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
       final response = await http.get(
         uri,
         headers: {
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          'User-Agent': _activeUserAgent,
           'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         },
-      ).timeout(const Duration(seconds: 4));
+      ).timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
         final html = response.body;
+        final resolvedUrl = response.request?.url.toString() ?? url;
 
-        // Extract og:title or <title>
         String? title;
         final titleMatch = RegExp(
           r'<meta\s+property=["\x27]og:title["\x27]\s+content=["\x27](.*?)["\x27]',
@@ -416,7 +573,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
           title = tMatch?.group(1);
         }
 
-        // Extract og:image
         String? imageUrl;
         final imgMatch = RegExp(
           r'<meta\s+property=["\x27]og:image["\x27]\s+content=["\x27](.*?)["\x27]',
@@ -426,14 +582,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
           imageUrl = imgMatch.group(1);
         }
 
-        // Extract price
-        String price = '\$19.99';
+        String price = '\$0.00';
+        bool hasExtractedPrice = false;
         final priceMatch = RegExp(
           r'<meta\s+property=["\x27]product:price:amount["\x27]\s+content=["\x27](.*?)["\x27]',
           caseSensitive: false,
         ).firstMatch(html);
-        if (priceMatch != null) {
+        if (priceMatch != null && (priceMatch.group(1)?.trim().isNotEmpty ?? false)) {
           price = '\$${priceMatch.group(1)}';
+          hasExtractedPrice = true;
         }
 
         if (title != null && title.trim().isNotEmpty) {
@@ -443,13 +600,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
           final rawPrice = CartItem.parsePriceToNumber(price);
           return CartItem(
             id: 'item_${DateTime.now().millisecondsSinceEpoch}',
-            url: url,
+            url: resolvedUrl,
             name: cleanTitle.isNotEmpty ? cleanTitle : 'Shein Fashion Item',
-            price: price,
-            numericPrice: rawPrice > 0 ? rawPrice : 19.99,
+            price: (hasExtractedPrice && rawPrice > 0) ? price : '\$0.00',
+            numericPrice: (hasExtractedPrice && rawPrice > 0) ? rawPrice : 0.0,
             imageUrl: (imageUrl != null && imageUrl.isNotEmpty) ? imageUrl : null,
             variation: 'Color: Default / Size: Standard',
             description: 'Captured Shein product from link.',
+            isPriceVerified: hasExtractedPrice && rawPrice > 0,
           );
         }
       }
@@ -511,10 +669,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 minimumSize: const Size(90, 40),
               ),
               onPressed: () {
-                final link = pasteController.text.trim();
+                final extracted = ShareIntentService.extractUrl(pasteController.text) ??
+                    pasteController.text.trim();
                 Navigator.of(ctx).pop();
-                if (link.isNotEmpty) {
-                  _loadUrl(link);
+                if (extracted.isNotEmpty) {
+                  _loadUrl(extracted);
                 }
               },
               child: const Text('Open & Browse'),
@@ -527,21 +686,28 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canPopRoute = Navigator.of(context).canPop();
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(60),
+        preferredSize: Size.fromHeight(_isAdminMode ? 94 : 60),
         child: AppBar(
           automaticallyImplyLeading: false,
           elevation: 1,
-          titleSpacing: 12,
+          titleSpacing: 8,
           title: Row(
             children: [
+              if (canPopRoute)
+                IconButton(
+                  icon: const Icon(Icons.close, size: 22),
+                  tooltip: 'Close Browser',
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
               // Home button
               IconButton(
                 icon: const Icon(Icons.home_outlined, size: 22),
                 tooltip: 'Shein Home',
-                onPressed: () => _loadUrl(_defaultSheinUrl),
+                onPressed: () => _loadUrl(_defaultHomeUrl),
               ),
               // Back Button
               IconButton(
@@ -616,12 +782,22 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               // Paste link quick tool
               IconButton(
                 icon: const Icon(Icons.paste_rounded, size: 20, color: AppTheme.sheinCoral),
                 tooltip: 'Paste Shein Link',
                 onPressed: _showPasteLinkDialog,
+              ),
+              // Move FAB position quick button so user can tuck it away from any web element
+              IconButton(
+                icon: const Icon(Icons.open_with, size: 18, color: Colors.black54),
+                tooltip: 'Move Capture Button Corner',
+                onPressed: () {
+                  setState(() {
+                    _fabPositionIndex = (_fabPositionIndex + 1) % 3;
+                  });
+                },
               ),
               if (!_isMobile)
                 IconButton(
@@ -631,145 +807,90 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 ),
             ],
           ),
-          bottom: _isLoading
-              ? PreferredSize(
-                  preferredSize: const Size.fromHeight(3),
-                  child: LinearProgressIndicator(
+          bottom: PreferredSize(
+            preferredSize: Size.fromHeight((_isAdminMode ? 34 : 0) + (_isLoading ? 3 : 0)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_isAdminMode)
+                  Container(
+                    height: 34,
+                    width: double.infinity,
+                    color: AppTheme.primaryBlack,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.admin_panel_settings, color: AppTheme.sheinCoral, size: 15),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text(
+                            'Admin Browser Agent (Desktop Session)',
+                            style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            backgroundColor: AppTheme.sheinCoral,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: const Icon(Icons.login, size: 13),
+                          label: const Text('Shein Login', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                          onPressed: () => _loadUrl(_adminSheinLoginUrl),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_isLoading)
+                  LinearProgressIndicator(
                     value: _progress > 0 ? _progress : null,
                     color: AppTheme.sheinCoral,
                     backgroundColor: Colors.transparent,
                     minHeight: 3,
                   ),
-                )
-              : null,
+              ],
+            ),
+          ),
         ),
       ),
-      body: Stack(
-        children: [
-          // In-App Webview
-          if (_isMobile && _mobileController != null)
-            wf.WebViewWidget(controller: _mobileController!)
-          else if (_isWindows)
-            if (_isWindowsInitialized && _windowsController != null)
-              ww.Webview(_windowsController!)
-            else
-              const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(color: AppTheme.sheinCoral),
-                    SizedBox(height: 16),
-                    Text(
-                      'Loading Shein in-app browser...',
-                      style: TextStyle(color: Colors.grey, fontSize: 13),
-                    ),
-                  ],
-                ),
-              )
-          else
-            _buildDesktopOrFallbackBrowser(),
-
-          // Bottom Floating Action Bar for Product Capture
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 16,
-            child: _buildCaptureFloatingBar(),
+      body: _isMobile && _mobileController != null
+          ? wf.WebViewWidget(controller: _mobileController!)
+          : (_isWindows
+              ? (_isWindowsInitialized && _windowsController != null
+                  ? ww.Webview(_windowsController!)
+                  : const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(color: AppTheme.sheinCoral),
+                          SizedBox(height: 16),
+                          Text(
+                            'Loading Shein in-app browser...',
+                            style: TextStyle(color: Colors.grey, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    ))
+              : _buildDesktopOrFallbackBrowser()),
+      floatingActionButtonLocation: _fabLocation,
+      floatingActionButton: Tooltip(
+        message: 'Tap to capture product • Tap move icon in toolbar to relocate',
+        child: FloatingActionButton.extended(
+          heroTag: 'browser_capture_fab',
+          backgroundColor: AppTheme.sheinCoral,
+          foregroundColor: Colors.white,
+          elevation: 4,
+          onPressed: _captureProductDetails,
+          icon: const Icon(Icons.add_shopping_cart, size: 18),
+          label: const Text(
+            'Capture',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
           ),
-        ],
+        ),
       ),
-    );
-  }
-
-  /// Handsome floating bar with 1-tap "Capture Product / Add to Cart"
-  Widget _buildCaptureFloatingBar() {
-    return Consumer<CartService>(
-      builder: (context, cartService, child) {
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: AppTheme.primaryBlack.withValues(alpha: 0.95),
-            borderRadius: BorderRadius.circular(30),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              // Shein Indicator
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppTheme.sheinCoral,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  'SHEIN',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-
-              // Active Page / Capture Label
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _pageTitle.isNotEmpty ? _pageTitle : 'Browsing Shein',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Text(
-                      'Tap to extract name, price, variation & link',
-                      maxLines: 1,
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 10,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // Primary "Capture & Add to Cart" Button
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.sheinCoral,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  minimumSize: Size.zero,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                ),
-                icon: const Icon(Icons.add_shopping_cart, size: 18),
-                label: const Text(
-                  'Capture to Cart',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-                onPressed: _captureProductDetails,
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 
@@ -944,7 +1065,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 70), // Spacing for floating bar
+              const SizedBox(height: 80),
             ],
           ),
         ),

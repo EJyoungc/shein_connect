@@ -37,6 +37,7 @@ class SessionOrderModel {
   final double totalCostLocal;
   final PaymentStatus paymentStatus;
   final String? proofOfPaymentUrl;
+  final String? rejectionReason;
   final DateTime? createdAt;
   final List<OrderItemModel> items;
   final String? customerName;
@@ -45,7 +46,12 @@ class SessionOrderModel {
   final String? sessionCode;
   final SessionStatus? sessionStatus;
 
-  bool get canRemove => sessionStatus == null || sessionStatus == SessionStatus.open;
+  bool get canRemove =>
+      (sessionStatus == null || sessionStatus == SessionStatus.open) &&
+      (paymentStatus == PaymentStatus.pendingPayment || paymentStatus == PaymentStatus.rejected);
+  bool get canModifyProof =>
+      paymentStatus != PaymentStatus.paid &&
+      (sessionStatus == null || sessionStatus == SessionStatus.open || paymentStatus == PaymentStatus.rejected);
   bool get isSessionLocked => sessionStatus != null && sessionStatus != SessionStatus.open;
 
   const SessionOrderModel({
@@ -55,6 +61,7 @@ class SessionOrderModel {
     required this.totalCostLocal,
     this.paymentStatus = PaymentStatus.pendingPayment,
     this.proofOfPaymentUrl,
+    this.rejectionReason,
     this.createdAt,
     this.items = const [],
     this.customerName,
@@ -75,6 +82,7 @@ class SessionOrderModel {
       totalCostLocal: (json['total_cost_local'] as num?)?.toDouble() ?? 0.0,
       paymentStatus: PaymentStatus.fromDbValue(json['payment_status'] as String?),
       proofOfPaymentUrl: json['proof_of_payment_url'] as String?,
+      rejectionReason: json['rejection_reason'] as String?,
       createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at'] as String) : null,
       items: items ?? [],
       customerName: profile?['full_name'] as String?,
@@ -93,6 +101,7 @@ class SessionOrderModel {
       'total_cost_local': totalCostLocal,
       'payment_status': paymentStatus.dbValue,
       'proof_of_payment_url': proofOfPaymentUrl,
+      if (rejectionReason != null) 'rejection_reason': rejectionReason,
       if (createdAt != null) 'created_at': createdAt!.toIso8601String(),
     };
   }

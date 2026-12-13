@@ -3,11 +3,14 @@ import 'package:provider/provider.dart';
 import '../../services/auth_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/validators.dart';
+import '../../widgets/app_logo.dart';
 import '../main_navigation_screen.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final bool popOnSuccess;
+
+  const LoginScreen({super.key, this.popOnSuccess = false});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -68,9 +71,14 @@ class _LoginScreenState extends State<LoginScreen> {
           behavior: SnackBarBehavior.floating,
         ),
       );
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const MainNavigationScreen()),
-      );
+      if (widget.popOnSuccess) {
+        Navigator.of(context).pop(true);
+      } else {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const MainNavigationScreen()),
+          (route) => false,
+        );
+      }
     } else {
       setState(() {
         _errorMessage = result.message;
@@ -120,6 +128,121 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
 
+  Future<void> _showForgotPasswordModal() async {
+    final resetCtrl = TextEditingController(text: _identifierController.text.trim());
+    final formKey = GlobalKey<FormState>();
+    bool isSending = false;
+    String? feedbackMsg;
+    bool isSuccess = false;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (modalCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 20,
+              ),
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Reset Password',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.of(modalCtx).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Enter your registered email address or 10-digit Malawian mobile number to receive a password reset link.',
+                      style: TextStyle(fontSize: 12.5, color: Colors.grey.shade700),
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: resetCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      validator: Validators.validateLoginIdentifier,
+                      decoration: const InputDecoration(
+                        labelText: 'Email or Malawian Mobile',
+                        hintText: 'e.g. 0881234567 or user@example.com',
+                        prefixIcon: Icon(Icons.mail_outline),
+                      ),
+                    ),
+                    if (feedbackMsg != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: isSuccess ? Colors.green.shade50 : Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isSuccess ? Colors.green.shade200 : Colors.red.shade200,
+                          ),
+                        ),
+                        child: Text(
+                          feedbackMsg!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isSuccess ? Colors.green.shade800 : Colors.red.shade800,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    ElevatedButton(
+                      onPressed: isSending
+                          ? null
+                          : () async {
+                              if (!formKey.currentState!.validate()) return;
+                              setModalState(() {
+                                isSending = true;
+                                feedbackMsg = null;
+                              });
+                              final authService = Provider.of<AuthService>(context, listen: false);
+                              final res = await authService.sendPasswordResetEmail(resetCtrl.text);
+                              if (!ctx.mounted) return;
+                              setModalState(() {
+                                isSending = false;
+                                feedbackMsg = res.message;
+                                isSuccess = res.success;
+                              });
+                            },
+                      child: isSending
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Text('Send Reset Link'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -134,21 +257,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  // App Brand Header
-                  Center(
-                    child: Container(
-                      width: 68,
-                      height: 68,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primaryBlack,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: const Icon(
-                        Icons.shopping_bag_outlined,
-                        size: 36,
-                        color: Colors.white,
-                      ),
-                    ),
+                  // App Brand Header (Splash Screen Logo)
+                  const Center(
+                    child: AppLogo(size: 72),
                   ),
                   const SizedBox(height: 16),
                   const Center(
@@ -334,7 +445,14 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     validator: Validators.validatePassword,
                   ),
-                  const SizedBox(height: 28),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: _isLoading ? null : _showForgotPasswordModal,
+                      child: const Text('Forgot Password?', style: TextStyle(fontSize: 13)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
 
                   // Submit Button
                   ElevatedButton(
@@ -352,15 +470,19 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 14),
 
-                  // Continue as Guest Option
+                  // Browse without Login Option
                   OutlinedButton.icon(
                     icon: const Icon(Icons.explore_outlined, size: 18),
-                    label: const Text('Continue as Guest to Shein Browser'),
+                    label: const Text('Browse Shein Store Without Logging In'),
                     onPressed: () {
-                      Provider.of<AuthService>(context, listen: false).continueAsGuest();
-                      Navigator.of(context).pushReplacement(
-                        MaterialPageRoute(builder: (_) => const MainNavigationScreen()),
-                      );
+                      if (widget.popOnSuccess) {
+                        Navigator.of(context).pop(false);
+                      } else {
+                        Navigator.of(context).pushAndRemoveUntil(
+                          MaterialPageRoute(builder: (_) => const MainNavigationScreen(initialIndex: 1)),
+                          (route) => false,
+                        );
+                      }
                     },
                   ),
                   const SizedBox(height: 24),

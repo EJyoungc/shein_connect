@@ -3,25 +3,36 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../models/cart_item_model.dart';
+import '../../models/procurement_session_model.dart';
+import '../../services/auth_service.dart';
 import '../../services/cart_service.dart';
 import '../../services/session_service.dart';
 import '../../utils/app_theme.dart';
+import '../auth/login_screen.dart';
+import '../auth/register_screen.dart';
 import '../orders/my_orders_screen.dart';
 
-class CartScreen extends StatelessWidget {
+class CartScreen extends StatefulWidget {
   final VoidCallback? onBrowseSheinPressed;
 
   const CartScreen({super.key, this.onBrowseSheinPressed});
 
-  void _shareCart(BuildContext context, CartService cartService) {
+  @override
+  State<CartScreen> createState() => _CartScreenState();
+}
+
+class _CartScreenState extends State<CartScreen> {
+  bool _isSubmittingOrder = false;
+
+  void _shareCart(BuildContext context, CartService cartService, double exchangeRate) {
     if (cartService.items.isEmpty) return;
 
     final buffer = StringBuffer();
-    buffer.writeln('🛍️ *SHEIN PROC MALAWI - MY ORDER LIST*');
+    buffer.writeln('🛍️ *SHEIN CONNECT MALAWI - MY ORDER LIST*');
     buffer.writeln('===================================');
     buffer.writeln('Total Items: ${cartService.itemCount}');
     buffer.writeln(
-        'Estimated Total: \$${cartService.subtotalUsd.toStringAsFixed(2)} (~ MWK ${cartService.subtotalMwk.toStringAsFixed(0)})\n');
+        'Estimated Total: \$${cartService.subtotalUsd.toStringAsFixed(2)} (~ MWK ${cartService.getSubtotalMwk(exchangeRate).toStringAsFixed(0)})\n');
 
     for (int i = 0; i < cartService.items.length; i++) {
       final item = cartService.items[i];
@@ -35,7 +46,7 @@ class CartScreen extends StatelessWidget {
       }
       buffer.writeln('   • Link: ${item.url}\n');
     }
-    buffer.writeln('Procured via Shein Proc App');
+    buffer.writeln('Procured via SheIn Connect App');
 
     Clipboard.setData(ClipboardData(text: buffer.toString()));
     ScaffoldMessenger.of(context).showSnackBar(
@@ -85,20 +96,27 @@ class CartScreen extends StatelessWidget {
     return Scaffold(
       backgroundColor: const Color(0xFFF8F9FA),
       appBar: AppBar(
-        title: const Text('Shein Proc Cart'),
+        title: const Text('SheIn Connect Cart'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.receipt_long_outlined, size: 22),
-            tooltip: 'My Orders',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+          Consumer<AuthService>(
+            builder: (context, authSrv, _) {
+              if (!authSrv.isAuthenticated) return const SizedBox.shrink();
+              return IconButton(
+                icon: const Icon(Icons.receipt_long_outlined, size: 22),
+                tooltip: 'My Orders',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+                  );
+                },
               );
             },
           ),
-          Consumer<CartService>(
-            builder: (context, cartService, child) {
-              if (cartService.items.isEmpty) return const SizedBox.shrink();
+          Consumer2<CartService, AuthService>(
+            builder: (context, cartService, authSrv, child) {
+              if (!authSrv.isAuthenticated || cartService.items.isEmpty) {
+                return const SizedBox.shrink();
+              }
               return IconButton(
                 icon: const Icon(Icons.delete_sweep_outlined, size: 22),
                 tooltip: 'Clear Cart',
@@ -108,8 +126,12 @@ class CartScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: Consumer<CartService>(
-        builder: (context, cartService, child) {
+      body: Consumer3<CartService, AuthService, SessionService>(
+        builder: (context, cartService, authSrv, sessionService, child) {
+          if (!authSrv.isAuthenticated) {
+            return _buildLoginRequiredView(context);
+          }
+
           if (cartService.isLoading) {
             return const Center(child: CircularProgressIndicator());
           }
@@ -117,6 +139,8 @@ class CartScreen extends StatelessWidget {
           if (cartService.items.isEmpty) {
             return _buildEmptyCartView(context);
           }
+
+          final activeRate = sessionService.activeSession?.exchangeRate ?? CartService.usdToMwkRate;
 
           return Column(
             children: [
@@ -128,16 +152,97 @@ class CartScreen extends StatelessWidget {
                   separatorBuilder: (context, index) => const SizedBox(height: 12),
                   itemBuilder: (context, index) {
                     final item = cartService.items[index];
-                    return _CartItemCard(item: item, cartService: cartService);
+                    return _CartItemCard(
+                      item: item,
+                      cartService: cartService,
+                      exchangeRate: activeRate,
+                    );
                   },
                 ),
               ),
 
               // Bottom Order Summary
-              _buildSummaryCard(context, cartService),
+              _buildSummaryCard(context, cartService, sessionService, activeRate),
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildLoginRequiredView(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 90,
+              height: 90,
+              decoration: BoxDecoration(
+                color: AppTheme.sheinCoralLight,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.lock_outline,
+                size: 46,
+                color: AppTheme.sheinCoral,
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Sign In to Use Your Cart',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+                color: AppTheme.primaryBlack,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Browsing SheIn products is open to everyone. Create a free account or sign in to add items to your cart and join procurement batches.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.grey, height: 1.4),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const LoginScreen()),
+                      );
+                    },
+                    child: const Text('Sign In'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.sheinCoral,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                      );
+                    },
+                    child: const Text('Register Free'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextButton.icon(
+              icon: const Icon(Icons.explore_outlined, size: 18),
+              label: const Text('Keep Browsing SheIn'),
+              onPressed: widget.onBrowseSheinPressed,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -164,7 +269,7 @@ class CartScreen extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             const Text(
-              'Your Shein Proc Cart is Empty',
+              'Your SheIn Connect Cart is Empty',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -181,7 +286,7 @@ class CartScreen extends StatelessWidget {
             ElevatedButton.icon(
               icon: const Icon(Icons.explore_outlined, color: Colors.white),
               label: const Text('Browse Shein Products Now'),
-              onPressed: onBrowseSheinPressed,
+              onPressed: widget.onBrowseSheinPressed,
             ),
           ],
         ),
@@ -189,8 +294,14 @@ class CartScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildSummaryCard(BuildContext context, CartService cartService) {
-    final mwkFormatted = cartService.subtotalMwk
+  Widget _buildSummaryCard(
+    BuildContext context,
+    CartService cartService,
+    SessionService sessionService,
+    double activeRate,
+  ) {
+    final mwkFormatted = cartService
+        .getSubtotalMwk(activeRate)
         .toStringAsFixed(0)
         .replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},');
 
@@ -241,9 +352,9 @@ class CartScreen extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    const Text(
-                      'Malawi Kwacha (Est.)',
-                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                    Text(
+                      'Malawi Kwacha (@ ${activeRate.toStringAsFixed(0)})',
+                      style: const TextStyle(fontSize: 11, color: Colors.grey),
                     ),
                     Text(
                       'MWK $mwkFormatted',
@@ -266,106 +377,162 @@ class CartScreen extends StatelessWidget {
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.share_outlined, size: 18),
                     label: const Text('Export List'),
-                    onPressed: () => _shareCart(context, cartService),
+                    onPressed: () => _shareCart(context, cartService, activeRate),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: ElevatedButton.icon(
-                    icon: const Icon(Icons.shopping_bag_outlined, size: 18),
-                    label: const Text('Place Order'),
-                    onPressed: () async {
-                      final sessionService = Provider.of<SessionService>(context, listen: false);
-                      final activeSession = sessionService.activeSession;
+                    icon: _isSubmittingOrder
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.shopping_bag_outlined, size: 18),
+                    label: Text(_isSubmittingOrder ? 'Submitting...' : 'Place Order'),
+                    onPressed: _isSubmittingOrder
+                        ? null
+                        : () async {
+                            final openSessions = sessionService.openSessions;
+                            if (openSessions.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Cannot place order: Current procurement session is locked or closed.'),
+                                  backgroundColor: Colors.redAccent,
+                                ),
+                              );
+                              return;
+                            }
 
-                      if (activeSession == null || !activeSession.status.canAcceptOrders) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Cannot place order: Current procurement session is locked or closed.'),
-                            backgroundColor: Colors.redAccent,
-                          ),
-                        );
-                        return;
-                      }
+                            ProcurementSessionModel selectedSession =
+                                (sessionService.activeSession?.status == SessionStatus.open)
+                                    ? sessionService.activeSession!
+                                    : openSessions.first;
 
-                      // Show Confirmation Dialog with calculated MWK price and session code
-                      final confirmed = await showDialog<bool>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          title: Text('Confirm Order (${activeSession.sessionCode})'),
-                          content: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Items: ${cartService.itemCount}'),
-                              const SizedBox(height: 6),
-                              Text('USD Total: \$${cartService.subtotalUsd.toStringAsFixed(2)}'),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Local Price (MWK @ ${activeSession.exchangeRate.toStringAsFixed(0)}): MWK ${(cartService.subtotalUsd * activeSession.exchangeRate).toStringAsFixed(0)}',
-                                style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.sheinCoral),
-                              ),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'Once submitted, your order snapshot will be recorded under this procurement session for admin verification.',
-                                style: TextStyle(fontSize: 12, color: Colors.grey),
-                              ),
-                            ],
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.of(ctx).pop(false),
-                              child: const Text('Cancel'),
-                            ),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlack),
-                              onPressed: () => Navigator.of(ctx).pop(true),
-                              child: const Text('Submit Order'),
-                            ),
-                          ],
-                        ),
-                      );
-
-                      if (confirmed == true && context.mounted) {
-                        final result = await sessionService.submitOrder(
-                          sessionId: activeSession.id,
-                          cartItems: cartService.items,
-                          exchangeRate: activeSession.exchangeRate,
-                        );
-
-                        if (context.mounted) {
-                          if (result.success) {
-                            await cartService.clearCart();
-                            if (!context.mounted) return;
-                            showDialog(
+                            // Show Confirmation Dialog with optional open-session selector
+                            final confirmedSession = await showDialog<ProcurementSessionModel>(
                               context: context,
-                              builder: (ctx) => AlertDialog(
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                title: const Text('Order Placed Successfully!'),
-                                content: Text(result.message),
-                                actions: [
-                                  ElevatedButton(
-                                    style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlack),
-                                    onPressed: () {
-                                      Navigator.of(ctx).pop();
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
-                                      );
-                                    },
-                                    child: const Text('View My Orders'),
-                                  ),
-                                ],
-                              ),
+                              builder: (ctx) {
+                                return StatefulBuilder(
+                                  builder: (dialogCtx, setDialogState) {
+                                    final totalMwk = cartService.subtotalUsd * selectedSession.exchangeRate;
+                                    return AlertDialog(
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                      title: Text('Confirm Order (${selectedSession.sessionCode})'),
+                                      content: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          if (openSessions.length > 1) ...[
+                                            const Text(
+                                              'Select Open Procurement Batch:',
+                                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            DropdownButtonFormField<String>(
+                                              initialValue: selectedSession.id,
+                                              isExpanded: true,
+                                              decoration: const InputDecoration(
+                                                isDense: true,
+                                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              ),
+                                              items: openSessions
+                                                  .map((s) => DropdownMenuItem(
+                                                        value: s.id,
+                                                        child: Text(
+                                                          '${s.sessionCode} (1 USD = ${s.exchangeRate.toStringAsFixed(0)} MWK)',
+                                                          style: const TextStyle(fontSize: 12),
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
+                                                      ))
+                                                  .toList(),
+                                              onChanged: (val) {
+                                                if (val == null) return;
+                                                final found = openSessions.where((s) => s.id == val).firstOrNull;
+                                                if (found != null) {
+                                                  setDialogState(() => selectedSession = found);
+                                                }
+                                              },
+                                            ),
+                                            const SizedBox(height: 10),
+                                          ],
+                                          Text('Items: ${cartService.itemCount}'),
+                                          const SizedBox(height: 6),
+                                          Text('USD Total: \$${cartService.subtotalUsd.toStringAsFixed(2)}'),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            'Local Price (MWK @ ${selectedSession.exchangeRate.toStringAsFixed(0)}): MWK ${totalMwk.toStringAsFixed(0)}',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.sheinCoral),
+                                          ),
+                                          const SizedBox(height: 12),
+                                          const Text(
+                                            'Once submitted, your order snapshot will be recorded under this procurement session for admin verification.',
+                                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                                          ),
+                                        ],
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.of(ctx).pop(null),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        ElevatedButton(
+                                          style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlack),
+                                          onPressed: () => Navigator.of(ctx).pop(selectedSession),
+                                          child: const Text('Submit Order'),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                );
+                              },
                             );
-                          } else {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(result.message), backgroundColor: Colors.redAccent),
-                            );
-                          }
-                        }
-                      }
-                    },
+
+                            if (confirmedSession != null && context.mounted) {
+                              setState(() => _isSubmittingOrder = true);
+                              sessionService.setActiveSession(confirmedSession);
+                              final result = await sessionService.submitOrder(
+                                sessionId: confirmedSession.id,
+                                cartItems: cartService.items,
+                                exchangeRate: confirmedSession.exchangeRate,
+                              );
+                              if (mounted) {
+                                setState(() => _isSubmittingOrder = false);
+                              }
+
+                              if (context.mounted) {
+                                if (result.success) {
+                                  await cartService.clearCart();
+                                  if (!context.mounted) return;
+                                  showDialog(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                      title: const Text('Order Placed Successfully!'),
+                                      content: Text(result.message),
+                                      actions: [
+                                        ElevatedButton(
+                                          style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlack),
+                                          onPressed: () {
+                                            Navigator.of(ctx).pop();
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+                                            );
+                                          },
+                                          child: const Text('View My Orders'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                } else {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(result.message), backgroundColor: Colors.redAccent),
+                                  );
+                                }
+                              }
+                            }
+                          },
                   ),
                 ),
               ],
@@ -380,10 +547,12 @@ class CartScreen extends StatelessWidget {
 class _CartItemCard extends StatelessWidget {
   final CartItem item;
   final CartService cartService;
+  final double exchangeRate;
 
   const _CartItemCard({
     required this.item,
     required this.cartService,
+    required this.exchangeRate,
   });
 
   Future<void> _openLink(BuildContext context, String url) async {
@@ -492,7 +661,7 @@ class _CartItemCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          '~ MWK ${(item.numericPrice * CartService.usdToMwkRate).toStringAsFixed(0)}',
+                          '~ MWK ${(item.numericPrice * exchangeRate).toStringAsFixed(0)}',
                           style: const TextStyle(
                             fontSize: 11,
                             color: Colors.grey,

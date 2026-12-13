@@ -1,11 +1,11 @@
 {
-    "name": "shein_pro",
-    "short_name": "shein_pro",
+    "name": "SheIn Connect",
+    "short_name": "SheIn Connect",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#121212",
+    "theme_color": "#FF3E6C",
+    "description": "Smart SheIn Shopping, Procurement & Consolidated Freight Gateway for Malawi.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

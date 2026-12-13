@@ -79,20 +79,46 @@ class _RegisterScreenState extends State<RegisterScreen> {
     });
 
     if (result.success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result.message),
-          backgroundColor: AppTheme.successGreen,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
       if (authService.isLoggedIn) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.message),
+            backgroundColor: AppTheme.successGreen,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const MainNavigationScreen()),
           (route) => false,
         );
       } else {
-        Navigator.of(context).pop();
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.mark_email_read_outlined, color: AppTheme.sheinCoral),
+                SizedBox(width: 8),
+                Expanded(child: Text('Confirm Your Email')),
+              ],
+            ),
+            content: Text(
+              'We sent a verification link to ${_emailController.text.trim().toLowerCase()}.\n\nPlease tap the link in your inbox (or spam folder) to activate your account, then sign in.',
+              style: const TextStyle(fontSize: 13.5, height: 1.4),
+            ),
+            actions: [
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlack),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('OK, Got It'),
+              ),
+            ],
+          ),
+        );
+        if (mounted) {
+          Navigator.of(context).pop(false);
+        }
       }
     } else {
       setState(() {

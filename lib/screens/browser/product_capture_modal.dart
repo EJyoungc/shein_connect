@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../models/cart_item_model.dart';
+import '../../services/auth_service.dart';
 import '../../services/cart_service.dart';
+import '../../services/session_service.dart';
 import '../../utils/app_theme.dart';
+import '../auth/login_screen.dart';
+import '../auth/register_screen.dart';
 
 class ProductCaptureModal extends StatefulWidget {
   final CartItem initialData;
@@ -50,12 +54,31 @@ class _ProductCaptureModalState extends State<ProductCaptureModal> {
     super.dispose();
   }
 
-  void _saveToCart() async {
+  Future<void> _saveToCart() async {
+    final rawPrice = CartItem.parsePriceToNumber(_priceController.text);
+    final effectivePrice = rawPrice > 0 ? rawPrice : widget.initialData.numericPrice;
+    if (effectivePrice <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter the product USD price from SheIn before adding to cart.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    final authService = Provider.of<AuthService>(context, listen: false);
+    if (!authService.isAuthenticated) {
+      final loggedIn = await _showLoginRequiredDialog();
+      if (!loggedIn || !mounted || !authService.isAuthenticated) {
+        return;
+      }
+    }
+
     setState(() {
       _isSaving = true;
     });
 
-    final rawPrice = CartItem.parsePriceToNumber(_priceController.text);
     final cartItem = CartItem(
       id: widget.initialData.id.isNotEmpty
           ? widget.initialData.id
@@ -64,16 +87,15 @@ class _ProductCaptureModalState extends State<ProductCaptureModal> {
       name: _nameController.text.trim().isNotEmpty
           ? _nameController.text.trim()
           : 'Shein Item',
-      price: _priceController.text.trim().isNotEmpty
-          ? _priceController.text.trim()
-          : '\$0.00',
-      numericPrice: rawPrice > 0 ? rawPrice : widget.initialData.numericPrice,
+      price: '\$${effectivePrice.toStringAsFixed(2)}',
+      numericPrice: effectivePrice,
       currency: widget.initialData.currency,
       imageUrl: widget.initialData.imageUrl,
       variation: _variationController.text.trim(),
       description: _descriptionController.text.trim(),
       quantity: _quantity,
       notes: _notesController.text.trim().isNotEmpty ? _notesController.text.trim() : null,
+      isPriceVerified: widget.initialData.isPriceVerified,
     );
 
     final cartService = Provider.of<CartService>(context, listen: false);
@@ -84,10 +106,71 @@ class _ProductCaptureModalState extends State<ProductCaptureModal> {
     Navigator.of(context).pop(true);
   }
 
+  Future<bool> _showLoginRequiredDialog() async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Row(
+          children: [
+            Icon(Icons.lock_outline, color: AppTheme.sheinCoral),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Sign In to Add to Cart',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Browsing SheIn is free for everyone! Create a free account or sign in to save items to your cart and join procurement batches.',
+          style: TextStyle(fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('cancel'),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(ctx).pop('register'),
+            child: const Text('Register'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.sheinCoral,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop('login'),
+            child: const Text('Sign In'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted) return false;
+    if (result == 'login') {
+      final ok = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => const LoginScreen(popOnSuccess: true)),
+      );
+      return ok == true;
+    } else if (result == 'register') {
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const RegisterScreen()),
+      );
+      if (!mounted) return false;
+      return Provider.of<AuthService>(context, listen: false).isAuthenticated;
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final activeRate =
+        Provider.of<SessionService>(context).activeSession?.exchangeRate ?? CartService.usdToMwkRate;
     final double rawPrice = CartItem.parsePriceToNumber(_priceController.text);
-    final double estimatedMwk = rawPrice * CartService.usdToMwkRate;
+    final double estimatedMwk = rawPrice * activeRate;
+    final bool isVerifiedPrice = widget.initialData.isPriceVerified;
 
     return Container(
       decoration: const BoxDecoration(
@@ -262,23 +345,33 @@ class _ProductCaptureModalState extends State<ProductCaptureModal> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Captured Price',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      Text(
+                        isVerifiedPrice ? 'Captured Price (USD)' : 'Enter Price (USD)',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 4),
                       TextFormField(
                         controller: _priceController,
-                        readOnly: true,
+                        readOnly: isVerifiedPrice,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         decoration: InputDecoration(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                           isDense: true,
-                          fillColor: const Color(0xFFF1F3F5),
+                          fillColor: isVerifiedPrice ? const Color(0xFFF1F3F5) : Colors.amber.shade50,
                           filled: true,
-                          prefixIcon: const Icon(Icons.lock_outline, size: 16, color: Colors.black54),
+                          prefixIcon: Icon(
+                            isVerifiedPrice ? Icons.lock_outline : Icons.edit_outlined,
+                            size: 16,
+                            color: isVerifiedPrice ? Colors.black54 : Colors.amber.shade900,
+                          ),
                           prefixIconConstraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                          helperText: 'Verified Shein Price (Read Only)',
-                          helperStyle: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                          helperText: isVerifiedPrice
+                              ? 'Verified Shein Price (Read Only)'
+                              : 'Price not detected — enter SheIn USD price',
+                          helperStyle: TextStyle(
+                            fontSize: 10,
+                            color: isVerifiedPrice ? Colors.grey.shade600 : Colors.amber.shade900,
+                          ),
                         ),
                         onChanged: (_) => setState(() {}),
                       ),
@@ -368,17 +461,29 @@ class _ProductCaptureModalState extends State<ProductCaptureModal> {
             ),
             const SizedBox(height: 20),
 
-            // Add to Cart Button
-            ElevatedButton.icon(
-              icon: const Icon(Icons.shopping_bag_outlined, color: Colors.white),
-              label: _isSaving
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text('Add to Shein Proc Cart'),
-              onPressed: _isSaving ? null : _saveToCart,
+            // Add to Cart Button (Login-gated)
+            Consumer<AuthService>(
+              builder: (context, authSrv, _) {
+                final isAuthed = authSrv.isAuthenticated;
+                return ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isAuthed ? AppTheme.primaryBlack : AppTheme.sheinCoral,
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: Icon(
+                    isAuthed ? Icons.shopping_bag_outlined : Icons.lock_outline,
+                    color: Colors.white,
+                  ),
+                  label: _isSaving
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : Text(isAuthed ? 'Add to SheIn Connect Cart' : 'Sign In to Add to Cart'),
+                  onPressed: _isSaving ? null : _saveToCart,
+                );
+              },
             ),
           ],
         ),

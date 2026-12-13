@@ -1,7 +1,10 @@
 # Implemented Functionality Overview
 
 ## Core Application Flow
-- **Splash Screen** that transitions to authentication flow.
+- **Splash Screen** that transitions straight into the app (`MainNavigationScreen`) using the unified `AppLogo` badge.
+- **Visitor / Unauthenticated Browsing & Showcase Dashboard**:
+  - Visitors who have not logged in can browse SheIn freely via the in-app browser and view an animated `GuestShowcaseDashboard` displaying live total procurement sessions, total registered users, total orders, and platform benefits (`get_public_platform_stats` RPC).
+  - Adding captured products to the cart (`ProductCaptureModal`, `CartScreen`) is gated behind login/registration.
 - **Registration** screen with validation for:
   - Full name
   - Email (format check)
@@ -82,6 +85,15 @@
 - **Profile Navigation**: Integrated directly into `ProfileScreen`.
 
 ## Admin / Role Handling
+- **User Account Governance**: Admin Control Hub (`Users` tab) supports searching/filtering accounts (`All`, `Active`, `Deactivated`), deactivating/reactivating accounts (via `admin_set_user_active` RPC with immediate session revocation), and resetting accounts/passwords (`admin_reset_user` RPC).
+- **Session Earnings & Paid Metrics**: Both `AdminDashboardScreen` and `DashboardScreen` display per-session paid order counts and total confirmed earnings (MWK).
+- **Separated Admin Browser Agent**: `BrowserScreen` assigns distinct browser User-Agents and isolates WebView cookies between Admin (Desktop Chrome session with quick "Shein Login") and Customer (Mobile capture layout).
+
+## Phone Notifications & Share Integration
+- **Share from Official Shein App**: `ShareIntentService` + Android `ACTION_SEND` captures shared Shein URLs and launches `BrowserScreen` with auto-capture.
+- **Non-Blocking Browser FAB**: Compact `FloatingActionButton.extended` with corner relocation in `BrowserScreen`.
+- **Realtime Phone Alerts & Verification Success**: `NotificationService` triggers native Android/iOS notifications and in-app banners for email verification success, payment verification updates, newly opened sessions, and session status updates.
+- **Profile Credentials**: `ProfileScreen` provides self-service **Change Email Address** and **Change Password** modals.
 
 ## State Management & Architecture
 - Riverpod (`flutter_riverpod`) provides providers for auth, cart, and session services.

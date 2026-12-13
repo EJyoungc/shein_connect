@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../services/cart_service.dart';
+import '../services/share_intent_service.dart';
 import '../utils/app_theme.dart';
 import 'admin/admin_dashboard_screen.dart';
 import 'browser/browser_screen.dart';
@@ -20,11 +21,59 @@ class MainNavigationScreen extends StatefulWidget {
 
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   late int _currentIndex;
+  ShareIntentService? _shareService;
+  bool? _lastIsAdmin;
 
   @override
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkPendingSharedLink();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shareSrv = Provider.of<ShareIntentService>(context, listen: false);
+    if (_shareService != shareSrv) {
+      _shareService?.removeListener(_onShareChanged);
+      _shareService = shareSrv;
+      _shareService?.addListener(_onShareChanged);
+    }
+
+    final isAdminNow = Provider.of<AuthService>(context).isAdmin;
+    if (_lastIsAdmin != null && _lastIsAdmin != isAdminNow) {
+      // Reset to primary landing tab when switching between Admin and Customer modes
+      _currentIndex = 0;
+    }
+    _lastIsAdmin = isAdminNow;
+  }
+
+  @override
+  void dispose() {
+    _shareService?.removeListener(_onShareChanged);
+    super.dispose();
+  }
+
+  void _onShareChanged() {
+    _checkPendingSharedLink();
+  }
+
+  void _checkPendingSharedLink() {
+    if (!mounted) return;
+    final shareSrv = _shareService ?? Provider.of<ShareIntentService>(context, listen: false);
+    if (shareSrv.hasPendingSharedUrl) {
+      // Pop any pushed sub-routes so the BrowserScreen tab is immediately visible
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      // Tab 1 is BrowserScreen in both admin and customer navigation configurations
+      if (_currentIndex != 1) {
+        setState(() {
+          _currentIndex = 1;
+        });
+      }
+    }
   }
 
   void _switchTab(int index) {
@@ -45,9 +94,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
             DashboardScreen(
               onBrowseShein: () => _switchTab(1),
               onViewCart: () => _switchTab(3),
+              onOpenAdminHub: () => _switchTab(0),
             ),
             CartScreen(onBrowseSheinPressed: () => _switchTab(1)),
-            const ProfileScreen(),
+            ProfileScreen(onOpenAdminHub: () => _switchTab(0)),
           ]
         : [
             DashboardScreen(
@@ -126,7 +176,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 builder: (context, cart, child) {
                   return Badge(
                     label: Text('${cart.itemCount}'),
-                    isLabelVisible: cart.itemCount > 0,
+                    isLabelVisible: authService.isAuthenticated && cart.itemCount > 0,
                     backgroundColor: AppTheme.sheinCoral,
                     child: const Icon(Icons.shopping_bag_outlined),
                   );
@@ -136,13 +186,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 builder: (context, cart, child) {
                   return Badge(
                     label: Text('${cart.itemCount}'),
-                    isLabelVisible: cart.itemCount > 0,
+                    isLabelVisible: authService.isAuthenticated && cart.itemCount > 0,
                     backgroundColor: AppTheme.sheinCoral,
                     child: const Icon(Icons.shopping_bag, color: AppTheme.sheinCoral),
                   );
                 },
               ),
-              label: 'Local Cart',
+              label: 'Cart',
             ),
             const NavigationDestination(
               icon: Icon(Icons.person_outline),

@@ -56,6 +56,11 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Generate App Launcher Icons
+        run: |
+          if [ ! -f assets/icon/app_icon.png ]; then dart run tool/generate_splash_icon.dart; fi
+          dart run flutter_launcher_icons
+
       - name: Verify Code Quality
         run: flutter analyze lib/
 
@@ -147,6 +152,11 @@ jobs:
 
       - name: Install Dependencies
         run: flutter pub get
+
+      - name: Generate App Launcher Icons
+        run: |
+          if [ ! -f assets/icon/app_icon.png ]; then dart run tool/generate_splash_icon.dart; fi
+          dart run flutter_launcher_icons
 
       - name: Build iOS Application (Release, No Codesign)
         run: flutter build ios --release --no-codesign

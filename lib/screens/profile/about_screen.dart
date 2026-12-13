@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_config.dart';
 import '../../utils/app_theme.dart';
+import '../../widgets/app_logo.dart';
 
 /// About SheIn Connect Screen
 /// Details application mission, version, and developer credits:
@@ -66,32 +67,7 @@ class AboutScreen extends StatelessWidget {
               ),
               child: Column(
                 children: [
-                  Container(
-                    width: 76,
-                    height: 76,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [AppTheme.primaryBlack, Color(0xFF333333)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(22),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: const Center(
-                      child: Icon(
-                        Icons.shopping_bag_outlined,
-                        size: 40,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
+                  const AppLogo(size: 76),
                   const SizedBox(height: 16),
                   const Text(
                     'SheIn Connect',

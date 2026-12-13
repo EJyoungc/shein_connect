@@ -124,7 +124,7 @@ void main(List<String> args) async {
   await _runCmd('git', ['add', '.']);
 
   // 7. Git commit with new version
-  final commitMessage = customMsg ?? 'chore(release): bump version to $tagName [skip ci]';
+  final commitMessage = customMsg ?? 'chore(release): bump version to $tagName';
   print('💾 Running: git commit -m "$commitMessage"');
   await _runCmd('git', ['commit', '-m', commitMessage]);
 
