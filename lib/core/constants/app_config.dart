@@ -11,8 +11,8 @@ class AppConfig {
   static late final String supabaseUrl;
   static late final String supabaseAnonKey;
   static late final String environment;
-  static const String appVersion = '1.0.3';
-  static const int buildNumber = 4;
+  static const String appVersion = '1.0.4';
+  static const int buildNumber = 5;
 
   static bool _isInitialized = false;
   static bool get isInitialized => _isInitialized;

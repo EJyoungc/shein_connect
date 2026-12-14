@@ -18,6 +18,10 @@ on:
         description: 'Custom Tag name for release (leave empty for auto from pubspec)'
         required: false
         default: ''
+      itch_target:
+        description: 'Optional itch.io target (username/game:channel, overrides ITCH_TARGET secret)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -44,6 +48,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.41.6'
           channel: 'stable'
           cache: true
 
@@ -100,6 +105,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.41.6'
           channel: 'stable'
           cache: true
 
@@ -141,6 +147,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.41.6'
           channel: 'stable'
           cache: true
 
@@ -268,3 +275,50 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # =========================================================================
+  # 5. ITCH.IO APK UPLOAD JOB (via official Butler CLI)
+  # Requires GitHub Secrets: BUTLER_API_KEY and ITCH_TARGET (e.g. user/shein-connect:android)
+  # =========================================================================
+  publish-itch:
+    name: Publish Android APK to itch.io
+    needs: [build-android]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: shein-connect-android-apk
+          path: itch-assets/
+
+      - name: Rename Android APK
+        run: mv itch-assets/app-release.apk itch-assets/SheIn-Connect-Android.apk
+
+      - name: Extract App Version
+        id: app_version
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | cut -d '+' -f 1 | tr -d ' \r\n')
+          echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
+
+      - name: Submit APK to itch.io via Butler
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          ITCH_TARGET: ${{ github.event.inputs.itch_target || secrets.ITCH_TARGET }}
+          APP_VERSION: ${{ steps.app_version.outputs.VERSION }}
+        run: |
+          if [ -z "$BUTLER_API_KEY" ] || [ -z "$ITCH_TARGET" ]; then
+            echo "Skipping itch.io upload: BUTLER_API_KEY and/or ITCH_TARGET GitHub Secret is not configured." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Add BUTLER_API_KEY (itch.io API key) and ITCH_TARGET (e.g. your-username/shein-connect:android) in Repository Settings -> Secrets and variables -> Actions." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          curl -fsSL -o /tmp/butler.zip "https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default"
+          unzip -q /tmp/butler.zip -d /tmp/butler
+          chmod +x /tmp/butler/butler
+          /tmp/butler/butler -V
+          /tmp/butler/butler push itch-assets/SheIn-Connect-Android.apk "$ITCH_TARGET" --userversion "$APP_VERSION"
+          echo "Uploaded SheIn-Connect-Android.apk ($APP_VERSION) to itch.io target $ITCH_TARGET" >> "$GITHUB_STEP_SUMMARY"
