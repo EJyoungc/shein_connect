@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.0.3] - 2026-12-14
+- Release version 1.0.3+4.
+
 ## [1.0.2] - 2026-12-13
 - Release version 1.0.2+3.
 
